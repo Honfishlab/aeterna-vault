@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const customer = { id: 'archivist-customer', name: 'Family archivist', email: 'archive@example.com', role: 'Vault Owner' };
 
 test('review a collection, exclude duplicates and recover the original in the standalone viewer', async ({ page, browser }) => {
   await page.goto('/#archivist');
   await expect(page.getByRole('heading', { name: 'Build your family archive' })).toBeVisible({ timeout: 15_000 });
+  await page.getByLabel('Collection type').selectOption('Family photos and videos');
   await page.getByLabel('Collection name').fill('Birthday archive');
   const original = Buffer.from('An original family note.');
   await page.getByLabel('Choose archive files').setInputFiles([
@@ -62,7 +64,7 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   await page.route('**/api/arweave/archive/complete', route => route.fulfill({ json: { receipt: { receiptUrl: '/api/arweave/archive/receipt/one' } } }));
   let retried = false;
   await page.route('**/api/arweave/archive/receipt/one?format=json', route => route.fulfill({ json: retried
-    ? { id: 'one', status: 'confirmed', gatewayUrl: 'https://arweave.net/example-archive' }
+    ? { id: 'one', status: 'confirmed', gatewayUrl: 'https://arweave.net/raw/example-archive', fallbackGatewayUrl: 'https://ardrive.net/example-archive' }
     : { id: 'one', status: 'failed', error: 'ARWEAVE_UPLOAD_FAILED' } }));
   await page.route('**/api/arweave/archive/retry', route => {
     expect(route.request().postDataJSON()).toEqual({ jobId: 'one' });
@@ -71,6 +73,7 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   });
 
   await page.goto('/#archivist');
+  await page.getByLabel('Collection type').selectOption('Family photos and videos');
   await page.getByLabel('Choose archive files').setInputFiles({ name: 'Private name.txt', mimeType: 'text/plain', buffer: Buffer.from('Private story') });
   await page.getByRole('button', { name: 'Approve collection' }).click();
   await page.getByText('I saved the recovery key separately.').click();
@@ -84,10 +87,108 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   await expect(page.getByText('The archive needs attention', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Retry permanent copy' }).click();
   await expect(page.getByText('Confirmed and ready to recover', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Get encrypted package from Arweave' })).toHaveAttribute('href', 'https://arweave.net/example-archive');
+  await expect(page.getByRole('link', { name: 'Get encrypted package from Arweave' })).toHaveAttribute('href', 'https://arweave.net/raw/example-archive');
+  await expect(page.getByRole('link', { name: 'Get encrypted package from fallback gateway' })).toHaveAttribute('href', 'https://ardrive.net/example-archive');
   expect(uploaded?.subarray(0, 8).toString()).toBe('AETERNA1');
   expect(uploaded?.includes(Buffer.from('Private story'))).toBe(false);
   expect(uploaded?.includes(Buffer.from('Private name.txt'))).toBe(false);
+});
+
+function insurancePdf() {
+  const contents = 'BT /F1 16 Tf 40 700 Td (Homeowners Insurance Policy) Tj 0 -22 Td (Renewal date: 2030-10-17) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${contents.length} >>\nstream\n${contents}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
+
+test('builds a private emergency binder from PDF and image text and verifies a file recovered offline', async ({ page, browser }, testInfo) => {
+  test.setTimeout(60_000);
+  await page.goto('/#archivist');
+  await expect(page.getByLabel('Collection type')).toHaveValue('Family Emergency Binder');
+  await page.getByLabel('Collection name').fill('Synthetic household');
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 240;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = 'black';
+    context.font = 'bold 42px Arial';
+    context.fillText('EMERGENCY CONTACTS', 35, 85);
+    context.fillText('Example family directory', 35, 155);
+    return canvas.toDataURL().split(',')[1];
+  });
+  const writes: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST' || request.method() === 'PUT') writes.push(request.url()); });
+  const original = insurancePdf();
+  await page.getByLabel('Choose archive files').setInputFiles([
+    { name: 'scan-12.pdf', mimeType: 'application/pdf', buffer: original },
+    { name: 'scan-13.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic notes <script>private</script>') },
+  ]);
+  await expect(page.getByLabel('Category for scan-12.pdf')).toHaveValue('Insurance', { timeout: 35_000 });
+  await expect(page.getByLabel('Renewal or expiry for scan-12.pdf')).toHaveValue('2030-10-17');
+  await expect(page.getByLabel('Category for scan-13.png')).toHaveValue('Emergency contacts');
+  await expect(page.getByLabel('Binder coverage')).toContainText('Property records · Missing');
+  await page.getByLabel('Title for scan-12.pdf').fill('Home policy');
+  await page.getByRole('button', { name: 'Approve binder' }).click();
+
+  const printed = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download printable binder' }).click();
+  const html = readFileSync(await (await printed).path(), 'utf8');
+  for (const text of ['Home policy', 'scan-12.pdf', '2030-10-17', 'Missing from this binder']) expect(html).toContain(text);
+  const key = await page.getByRole('textbox', { name: 'Recovery key', exact: true }).inputValue();
+  expect(html).not.toContain(key);
+  await page.getByText('I saved the recovery key separately.').click();
+  const archiveDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download encrypted archive' }).click();
+  const archive = readFileSync(await (await archiveDownload).path());
+  for (const text of ['Home policy', 'scan-12.pdf', '2030-10-17', 'Synthetic household']) expect(archive.includes(Buffer.from(text))).toBe(false);
+  await expect(page.getByText('Optional permanent copy')).toHaveCount(0);
+
+  const viewerDownload = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download offline viewer' }).click();
+  const viewerPath = testInfo.outputPath('offline-viewer.html');
+  await (await viewerDownload).saveAs(viewerPath);
+  const secondDevice = await browser.newContext({ offline: true });
+  try {
+    const viewer = await secondDevice.newPage();
+    await viewer.goto(pathToFileURL(viewerPath).href);
+    await viewer.getByLabel('Aeterna archive').setInputFiles({ name: 'binder.aeterna', mimeType: 'application/octet-stream', buffer: archive });
+    await viewer.getByLabel('Recovery key').fill(key);
+    await viewer.getByRole('button', { name: 'Open collection' }).click();
+    const recoveredDownload = viewer.waitForEvent('download');
+    await viewer.getByRole('article').filter({ hasText: 'Home policy' }).getByRole('button', { name: 'Verify and recover' }).click();
+    const recovered = readFileSync(await (await recoveredDownload).path());
+    expect(recovered).toEqual(original);
+
+    await page.getByLabel('Check a recovered file').setInputFiles({ name: 'invalid.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong file') });
+    await expect(page.getByRole('alert')).toContainText('does not match');
+    await page.getByLabel('Check a recovered file').setInputFiles({ name: 'scan-12.pdf', mimeType: 'application/pdf', buffer: recovered });
+    await expect(page.getByText('Recovery verified', { exact: true })).toBeVisible();
+    await page.getByText('Pilot feedback', { exact: true }).click();
+    const reportDownload = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download pilot results' }).click();
+    const report = JSON.parse(readFileSync(await (await reportDownload).path(), 'utf8'));
+    expect(report).toEqual({ filesReviewed: 3, filesIncluded: 3, recordsCorrected: 1, secondsToArchive: expect.any(Number), recoveredFileVerified: true });
+    expect(writes).toEqual([]);
+  } finally {
+    await secondDevice.close();
+  }
 });
 
 test('requests a quote using only the chosen service and exposes progress', async ({ page }) => {

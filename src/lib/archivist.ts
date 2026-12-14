@@ -1,3 +1,5 @@
+import type { BinderDetails } from './familyBinder';
+
 export const MAX_COLLECTION_BYTES = 500 * 1024 * 1024;
 export const MAX_COLLECTION_ITEMS = 500;
 export const ARCHIVIST_ACCEPT = 'image/*,video/*,audio/*,application/pdf,.heic,.heif,.md,.txt';
@@ -12,6 +14,7 @@ export interface ArchiveItem {
   duplicate: boolean;
   similarTo?: string;
   included: boolean;
+  binder?: BinderDetails;
 }
 
 export function allowedArchiveFile(file: File) {
@@ -111,10 +114,10 @@ export async function makeRecoveryPackage(items: ArchiveItem[], title: string, s
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(recoveryKey.match(/../g)!, byte => parseInt(byte, 16)), 'AES-GCM', false, ['encrypt']);
   const attachments: BlobPart[] = [];
   const index = [];
-  for (const { file, group, caption, hash } of items) {
+  for (const { file, group, caption, hash, binder } of items) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, await file.arrayBuffer());
-    index.push({ name: file.name, type: file.type, group, caption, hash, size: encrypted.byteLength, iv: Array.from(iv) });
+    index.push({ name: file.name, type: file.type, group, caption, binder, hash, size: encrypted.byteLength, iv: Array.from(iv) });
     attachments.push(new Blob([encrypted]));
     onProgress(index.length);
   }

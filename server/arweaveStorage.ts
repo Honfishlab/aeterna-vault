@@ -122,15 +122,22 @@ export async function arweaveTransactionStatus(transactionId: string) {
   return { status: status.status, confirmed: status.status === 200 && Boolean(status.confirmed), blockHeight: status.confirmed?.block_height || null, confirmations: status.confirmed?.number_of_confirmations || 0 };
 }
 
+export function archiveGatewayLinks(transactionId: string) {
+  const id = encodeURIComponent(transactionId);
+  const primary = (process.env.ARWEAVE_GATEWAY_URL || 'https://arweave.net').replace(/\/+$/, '');
+  const secondary = (process.env.ARWEAVE_SECONDARY_GATEWAY_URL || 'https://ardrive.net').replace(/\/+$/, '');
+  return {
+    gatewayUrl: `${primary}${primary === 'https://arweave.net' ? '/raw' : ''}/${id}`,
+    fallbackGatewayUrl: `${secondary}${secondary === 'https://arweave.net' ? '/raw' : ''}/${id}`,
+  };
+}
+
 export async function verifyArweavePayload(transactionId: string, expectedHash: string) {
-  const gateways = [
-    process.env.ARWEAVE_GATEWAY_URL || "https://arweave.net",
-    process.env.ARWEAVE_SECONDARY_GATEWAY_URL || "https://ardrive.net",
-  ].map(value => value.endsWith("/") ? value.slice(0, -1) : value);
+  const gateways = [...new Set(Object.values(archiveGatewayLinks(transactionId)))];
   const expected = expectedHash.toLowerCase();
   const results = await Promise.all(gateways.map(async gateway => {
     try {
-      const response = await fetch(gateway + "/" + encodeURIComponent(transactionId));
+      const response = await fetch(gateway, { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) return { gateway, verified:false, status:response.status, hash:null, size:null };
       const data = new Uint8Array(await response.arrayBuffer());
       const hash = sha256Hex(data);

@@ -21,7 +21,7 @@
 <body>
   <main>
     <h1>Aeterna Family Recovery</h1>
-    <p>Open your encrypted archive with the recovery key that was saved separately. This page works offline in a browser with Web Crypto support.</p>
+    <p>On your second device, open the encrypted archive with the recovery key you saved separately. Choose a file, select Verify and recover, then open the downloaded file. This page works offline.</p>
     <form>
       <label for="archive">Aeterna archive</label>
       <input id="archive" type="file" accept=".aeterna" required>
@@ -81,8 +81,10 @@
           const name = document.createElement('h3');
           const caption = document.createElement('p');
           const button = document.createElement('button');
-          name.textContent = entry.name;
-          caption.textContent = [entry.group, entry.caption].filter(Boolean).join(' · ');
+          name.textContent = entry.binder?.title || entry.name;
+          caption.textContent = entry.binder
+            ? [entry.name, entry.binder.category, entry.binder.renewalDate && `Renewal or expiry ${entry.binder.renewalDate}`].filter(Boolean).join(' · ')
+            : [entry.group, entry.caption].filter(Boolean).join(' · ');
           button.textContent = 'Verify and recover';
           button.addEventListener('click', async () => {
             button.disabled = true;

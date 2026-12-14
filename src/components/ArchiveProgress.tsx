@@ -5,6 +5,7 @@ interface Receipt {
   status: string;
   error?: string | null;
   gatewayUrl?: string | null;
+  fallbackGatewayUrl?: string | null;
 }
 
 const messages: Record<string, string> = {
@@ -70,6 +71,7 @@ export function ArchiveProgress({ receiptUrl }: { receiptUrl: string }) {
       <a href={receiptUrl} target="_blank" rel="noreferrer" className="underline">Open live archive receipt</a>
       {receipt?.status === 'failed' && receipt.error !== legacyError && <button disabled={retrying} onClick={retry} className="underline disabled:opacity-50">Retry permanent copy</button>}
       {receipt?.status === 'confirmed' && receipt.gatewayUrl && <a href={receipt.gatewayUrl} target="_blank" rel="noreferrer" className="underline">Get encrypted package from Arweave</a>}
+      {receipt?.status === 'confirmed' && receipt.fallbackGatewayUrl && receipt.fallbackGatewayUrl !== receipt.gatewayUrl && <a href={receipt.fallbackGatewayUrl} target="_blank" rel="noreferrer" className="underline">Get encrypted package from fallback gateway</a>}
     </div>
     {receipt?.status === 'confirmed' && <p className="text-sm text-[#D8CCE8]">Open the downloaded package in your offline viewer with the recovery key.</p>}
   </div>;

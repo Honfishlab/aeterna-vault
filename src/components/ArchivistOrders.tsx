@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 const packages = {
   keepsake: 'Keepsake · one collection and recovery kit', family: 'Family Archive · organize a larger library',
-  legacy: 'Legacy · assisted family history', care: 'Annual Care · archive check and new additions', documents: 'Document Binder · organize household records'
+  legacy: 'Legacy · assisted family history', care: 'Annual Care · archive check and new additions', documents: 'Family Emergency Binder · organize household records'
 };
 const next: Record<string, string[]> = {
   requested: ['quoted', 'closed'], quoted: ['quoted', 'paid', 'closed'], paid: ['organizing', 'closed'],
@@ -15,7 +15,7 @@ interface Order { id: string; package: keyof typeof packages; status: string; qu
 export function ArchivistOrders({ signedIn, onSignIn }: { signedIn: boolean; onSignIn: () => void }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [queue, setQueue] = useState<Order[] | null>(null);
-  const [tier, setTier] = useState('keepsake');
+  const [tier, setTier] = useState('documents');
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
 
