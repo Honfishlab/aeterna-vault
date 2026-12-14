@@ -48,7 +48,7 @@ test('review a collection, exclude duplicates and recover the original in the st
 test('only queues an opaque encrypted package after explicit approval', async ({ page }) => {
   await page.route('**/api/auth/me', route => route.fulfill({ json: { user: customer } }));
   await page.route('**/api/archivist/orders', route => route.fulfill({ json: { orders: [] } }));
-  await page.route('**/api/arweave/archive/price?**', route => route.fulfill({ json: { ar: '0.01' } }));
+  await page.route('**/api/arweave/archive/price?**', route => route.fulfill({ json: { ar: '0.01', publicationAvailable: true } }));
   let uploaded: Buffer | null = null;
   await page.route('**/api/arweave/archive/presign', route => {
     const request = route.request().postDataJSON();
@@ -76,6 +76,8 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   await page.getByLabel('Collection type').selectOption('Family photos and videos');
   await page.getByLabel('Choose archive files').setInputFiles({ name: 'Private name.txt', mimeType: 'text/plain', buffer: Buffer.from('Private story') });
   await page.getByRole('button', { name: 'Approve collection' }).click();
+  await expect(page.getByRole('heading', { name: 'Optional permanent copy on Arweave' })).toBeVisible();
+  await expect(page.getByText('to prepare the .aeterna file for this step.')).toBeVisible();
   await page.getByText('I saved the recovery key separately.').click();
   await page.getByRole('button', { name: 'Download encrypted archive' }).click();
   const queue = page.getByRole('button', { name: 'Queue permanent copy' });

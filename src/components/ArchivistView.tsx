@@ -36,6 +36,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
   const [intakeStarted, setIntakeStarted] = useState(0);
   const [deliverySeconds, setDeliverySeconds] = useState(0);
   const [networkPrice, setNetworkPrice] = useState('');
+  const [publicationAvailable, setPublicationAvailable] = useState<boolean | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState('');
   const albums = [...new Set(memories.flatMap(memory => memory.mediaId && memory.albumName ? [memory.albumName] : []))].sort();
   const selected = items.filter(item => item.included);
@@ -45,12 +46,17 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
 
   useEffect(() => {
     setNetworkPrice('');
+    setPublicationAvailable(null);
     if (!signedIn || !downloaded || downloaded.size > 100 * 1024 * 1024 || binder) return;
     const controller = new AbortController();
     fetch(`/api/arweave/archive/price?bytes=${downloaded.size}`, { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(result => { if (result?.ar && !controller.signal.aborted) setNetworkPrice(String(result.ar)); })
-      .catch(() => undefined);
+      .then(response => response.json())
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setPublicationAvailable(result?.publicationAvailable === true);
+        if (result?.ar) setNetworkPrice(String(result.ar));
+      })
+      .catch(() => { if (!controller.signal.aborted) setPublicationAvailable(false); });
     return () => controller.abort();
   }, [binder, downloaded, signedIn]);
 
@@ -241,6 +247,19 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
         : <button className={secondary} onClick={exportReport}>Download private inventory</button>}</div>
       {!binder && <button className={secondary} disabled={busy} onClick={() => run(async () => downloadBlob(`${archiveName(name)}-storybook.html`, await makeStorybook(selected, name, story)))}>Download printable storybook</button>}
       {binder && <p className="text-sm text-[#D8CCE8]">Open the printable binder in a browser to print it or save it as a PDF. Keep it private.</p>}
+      {!binder && <section className="space-y-3 rounded-2xl border border-[#DFB260]/25 p-4" aria-labelledby="permanent-copy-title">
+        <h3 id="permanent-copy-title" className="font-semibold text-[#FFF2A8]">Optional permanent copy on Arweave</h3>
+        {receipt ? <ArchiveProgress receiptUrl={receipt} /> : !downloaded ? <p>Click <strong>Download encrypted archive</strong> to prepare the .aeterna file for this step.</p>
+          : downloaded.size > 100 * 1024 * 1024 ? <p>Arweave copies are limited to 100 MB. Your encrypted archive is available for offline recovery.</p>
+            : !signedIn ? <button className={secondary} onClick={onSignIn}>Sign in to preserve a permanent copy</button>
+              : publicationAvailable === null ? <p role="status">Checking Arweave publishing availability…</p>
+                : !publicationAvailable ? <p>Arweave publishing is unavailable here right now. You can still recover from your downloaded archive.</p>
+                  : <>
+                    {networkPrice && <p className="text-sm text-[#D8CCE8]">Estimated Arweave network cost {networkPrice} AR.</p>}
+                    <label className="flex gap-3"><input type="checkbox" checked={approvePermanent} onChange={event => setApprovePermanent(event.target.checked)} />I approve placing the encrypted package on Arweave, where it cannot be removed.</label>
+                    <button className={secondary} disabled={busy || !approvePermanent || !keySaved} onClick={() => run(async () => setReceipt(await queueRecoveryPackage(downloaded)))}><Archive size={18} />Queue permanent copy</button>
+                  </>}
+      </section>}
       {downloaded && <div className="space-y-4 rounded-2xl border border-[#DFB260]/25 p-4">
         <p>On another device, open the viewer, choose the package, enter the key and verify and recover a file.</p>
         {binder ? <>
@@ -250,12 +269,6 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
           <PrivateBinders archive={downloaded} signedIn={signedIn} onSignIn={onSignIn} />
           <details className="text-sm"><summary className="cursor-pointer">Pilot feedback</summary><p className="my-2">Share only the file count, number of corrections, time to download, and recovery result with your archivist.</p><button className={secondary} onClick={exportPilotSummary}>Download pilot results</button></details>
         </> : <label className="flex gap-3"><input type="checkbox" checked={restored} onChange={event => setRestored(event.target.checked)} />I opened a recovered file on another device.</label>}
-        {!binder && downloaded.size <= 100 * 1024 * 1024 && <div className="space-y-3 border-t border-[#DFB260]/25 pt-4">
-          <h3 className="font-semibold text-[#FFF2A8]">Optional permanent copy</h3>
-          {networkPrice && <p className="text-sm text-[#D8CCE8]">Estimated Arweave network cost {networkPrice} AR.</p>}
-          {receipt ? <ArchiveProgress receiptUrl={receipt} /> : <><label className="flex gap-3"><input type="checkbox" checked={approvePermanent} onChange={event => setApprovePermanent(event.target.checked)} />I approve placing the encrypted package on Arweave, where it cannot be removed.</label>
-          {signedIn ? <button className={secondary} disabled={busy || !approvePermanent || !keySaved} onClick={() => run(async () => setReceipt(await queueRecoveryPackage(downloaded)))}><Archive size={18} />Queue permanent copy</button> : <button className={secondary} onClick={onSignIn}>Sign in to preserve a permanent copy</button>}</>}
-        </div>}
       </div>}
     </section>}
     {message && <p role="status" className="text-[#FFF2A8]">{message}</p>}

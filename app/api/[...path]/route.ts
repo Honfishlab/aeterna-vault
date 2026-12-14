@@ -206,7 +206,9 @@ export async function GET(request: Request) {
   if (route === "arweave/archive/price") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const bytes=Math.max(1,Math.min(2*1024*1024*1024,Number(new URL(request.url).searchParams.get("bytes")||1)));
-    try{return json({configured:arweaveConfigured(),...(await arweavePrice(bytes))});}catch(error:any){return json({configured:false,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
+    const configured = arweaveConfigured();
+    const publicationAvailable = configured && !process.env.ARWEAVE_WORKER_JOB_ID?.trim();
+    try{return json({configured,publicationAvailable,...(await arweavePrice(bytes))});}catch(error:any){return json({configured,publicationAvailable,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
   }
   if (route.startsWith("arweave/archive/verify/")) {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
