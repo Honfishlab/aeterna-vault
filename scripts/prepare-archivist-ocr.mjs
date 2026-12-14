@@ -9,7 +9,8 @@ const files = {
   'tesseract-core-lstm.wasm.js': 'tesseract.js-core/tesseract-core-lstm.wasm.js',
   'tesseract-core-lstm.wasm': 'tesseract.js-core/tesseract-core-lstm.wasm',
   'tesseract-core-LICENSE.txt': 'tesseract.js-core/LICENSE',
-  'eng.traineddata.gz': '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
+  // Vinext reserves .gz for alternate encodings. Tesseract detects the compressed data itself.
+  'eng.traineddata': '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
   'pdf.worker.min.mjs': 'pdfjs-dist/build/pdf.worker.min.mjs',
   'pdfjs-LICENSE.txt': 'pdfjs-dist/LICENSE',
 };

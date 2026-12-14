@@ -61,6 +61,7 @@ export async function suggestBinderItems(items: ArchiveItem[], onProgress: (coun
           workerPath: `${assetRoot}/worker.min.js`,
           corePath: `${assetRoot}/tesseract-core-lstm.wasm.js`,
           langPath: assetRoot,
+          gzip: false,
           cacheMethod: 'none',
           workerBlobURL: false,
           errorHandler: reject,
