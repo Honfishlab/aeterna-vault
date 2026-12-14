@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ArchivistOrders } from './ArchivistOrders';
+import { ArchiveProgress } from './ArchiveProgress';
 import type { MemoryItem } from '../types';
 import { Archive, BookOpen, Download, KeyRound, Sparkles, Upload } from 'lucide-react';
 import { ARCHIVIST_ACCEPT, MAX_COLLECTION_BYTES, MAX_COLLECTION_ITEMS, allowedArchiveFile, downloadBlob, makeRecoveryPackage, makeStorybook, newRecoveryKey, photoPreview, queueRecoveryPackage, sortCollection, type ArchiveItem } from '../lib/archivist';
@@ -182,7 +183,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
         {project !== 'Important family documents' && downloaded.size <= 100 * 1024 * 1024 && <div className="space-y-3 border-t border-[#DFB260]/25 pt-4">
           <h3 className="font-semibold text-[#FFF2A8]">Optional permanent copy</h3>
           {networkPrice && <p className="text-sm text-[#D8CCE8]">Estimated Arweave network cost {networkPrice} AR.</p>}
-          {receipt ? <p>Encrypted copy queued. <a href={receipt} target="_blank" rel="noreferrer" className="text-[#FFF2A8] underline">Open live archive receipt</a></p> : <><label className="flex gap-3"><input type="checkbox" checked={approvePermanent} onChange={event => setApprovePermanent(event.target.checked)} />I approve placing the encrypted package on Arweave, where it cannot be removed.</label>
+          {receipt ? <ArchiveProgress receiptUrl={receipt} /> : <><label className="flex gap-3"><input type="checkbox" checked={approvePermanent} onChange={event => setApprovePermanent(event.target.checked)} />I approve placing the encrypted package on Arweave, where it cannot be removed.</label>
           {signedIn ? <button className={secondary} disabled={busy || !approvePermanent || !keySaved} onClick={() => run(async () => setReceipt(await queueRecoveryPackage(downloaded)))}><Archive size={18} />Queue permanent copy</button> : <button className={secondary} onClick={onSignIn}>Sign in to preserve a permanent copy</button>}</>}
         </div>}
       </div>}

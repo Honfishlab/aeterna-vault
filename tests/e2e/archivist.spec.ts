@@ -60,6 +60,15 @@ test('only queues an opaque encrypted package after explicit approval', async ({
     return route.fulfill({ status: 200 });
   });
   await page.route('**/api/arweave/archive/complete', route => route.fulfill({ json: { receipt: { receiptUrl: '/api/arweave/archive/receipt/one' } } }));
+  let retried = false;
+  await page.route('**/api/arweave/archive/receipt/one?format=json', route => route.fulfill({ json: retried
+    ? { id: 'one', status: 'confirmed', gatewayUrl: 'https://arweave.net/example-archive' }
+    : { id: 'one', status: 'failed', error: 'ARWEAVE_UPLOAD_FAILED' } }));
+  await page.route('**/api/arweave/archive/retry', route => {
+    expect(route.request().postDataJSON()).toEqual({ jobId: 'one' });
+    retried = true;
+    return route.fulfill({ json: { success: true } });
+  });
 
   await page.goto('/#archivist');
   await page.getByLabel('Choose archive files').setInputFiles({ name: 'Private name.txt', mimeType: 'text/plain', buffer: Buffer.from('Private story') });
@@ -72,6 +81,10 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   await page.getByText('I approve placing the encrypted package', { exact: false }).click();
   await queue.click();
   await expect(page.getByRole('link', { name: 'Open live archive receipt' })).toBeVisible();
+  await expect(page.getByText('The archive needs attention', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry permanent copy' }).click();
+  await expect(page.getByText('Confirmed and ready to recover', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Get encrypted package from Arweave' })).toHaveAttribute('href', 'https://arweave.net/example-archive');
   expect(uploaded?.subarray(0, 8).toString()).toBe('AETERNA1');
   expect(uploaded?.includes(Buffer.from('Private story'))).toBe(false);
   expect(uploaded?.includes(Buffer.from('Private name.txt'))).toBe(false);

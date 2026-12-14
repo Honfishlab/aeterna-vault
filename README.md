@@ -18,6 +18,8 @@ Approve the selection to download an encrypted `.aeterna` archive and `aeterna-r
 
 Signed-in customers can explicitly queue a permanent encrypted package up to 100 MB. Wait for the receipt to show confirmation, then retain a copy of the receipt and its gateway URL. The package works with the downloaded offline viewer and recovery key. Standard vault viewing copies use the existing private R2 delivery path. Arweave album-name tags are disabled for new transactions. Previously submitted metadata remains on the network.
 
+Apply migration `021_arweave_worker_checkpoint` before enabling the archive worker. Configure `ARWEAVE_MAX_FEE_WINSTON` as a positive per-transaction maximum on the web service. An unset cap blocks signing. Use `ARWEAVE_WORKER_JOB_ID` to pin a staging worker to a single synthetic job and disable collection publishing there. A signed transaction is saved before any upload attempt. Retries reuse its identity, and the receipt becomes recoverable after both gateways return matching bytes. Jobs already in flight under the previous worker are marked for reconciliation if they lack a checkpoint.
+
 Migration `020_archivist_orders` enables quote requests and status tracking. Set `ARCHIVIST_STAFF_EMAILS` to a comma-separated list of verified Aeterna account emails to enable the staff queue. Staff can add an optional Stripe Payment Link to a quote and record payment after checking the provider. The workflow does not automatically reconcile payments, invoice renewals, or grant vault access to staff.
 
 ## Local setup

@@ -203,9 +203,11 @@ export async function GET(request: Request) {
   if (route.startsWith("arweave/archive/receipt/")) {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const id=route.replace("arweave/archive/receipt/","");
-    const rows=await query<any>("SELECT id,media_object_id AS \"mediaId\",original_name AS name,original_content_type AS \"contentType\",encrypted_size_bytes AS \"encryptedBytes\",payload_sha256 AS \"payloadHash\",encryption_algorithm AS encryption,status,transaction_id AS \"transactionId\",block_height AS \"blockHeight\",confirmations,created_at AS \"createdAt\",submitted_at AS \"submittedAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2",[id,user.id]);
+    const rows=await query<any>("SELECT id,media_object_id AS \"mediaId\",original_name AS name,original_content_type AS \"contentType\",encrypted_size_bytes AS \"encryptedBytes\",payload_sha256 AS \"payloadHash\",encryption_algorithm AS encryption,status,transaction_id AS \"transactionId\",block_height AS \"blockHeight\",confirmations,error_message AS error,created_at AS \"createdAt\",submitted_at AS \"submittedAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2",[id,user.id]);
     if(!rows[0])return json({error:"Archive receipt not found."},404);
-    const receipt={schema:"aeterna-archive-receipt/v1",...rows[0],gatewayUrl:rows[0].transactionId?"https://arweave.net/"+rows[0].transactionId:null,generatedAt:new Date().toISOString()};
+    const configuredGateway = (process.env.ARWEAVE_GATEWAY_URL || 'https://arweave.net').replace(/\/+$/, '');
+    const receipt={schema:"aeterna-archive-receipt/v1",...rows[0],gatewayUrl:rows[0].transactionId?configuredGateway+'/'+encodeURIComponent(rows[0].transactionId):null,generatedAt:new Date().toISOString()};
+    if (new URL(request.url).searchParams.get('format') === 'json') return json(receipt);
     return new Response(JSON.stringify(receipt,null,2),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":`attachment; filename="aeterna-archive-${id}.json"`,"Cache-Control":"no-store"}});
   }
 
@@ -549,7 +551,7 @@ export async function POST(request: Request) {
     return rows[0]?json({success:true,jobId,mediaId}):json({error:"Archive handoff or media item was not found."},404);
   }
   if (route === "arweave/archive/retry") {
-    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401); const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ RETURNING id",[String(body.jobId||""),user.id]); return rows[0]?json({success:true}):json({error:"Failed archive not found."},404);
+    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401); const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,worker_lease_id=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ AND error_message IS DISTINCT FROM 'LEGACY_ARCHIVE_RECONCILIATION_REQUIRED' RETURNING id",[String(body.jobId||""),user.id]); return rows[0]?json({success:true}):json({error:"This archive cannot be retried. If a previous submission was interrupted, contact support."},409);
   }
 
   if (route === "notifications/read" || route === "notifications/clear") {
