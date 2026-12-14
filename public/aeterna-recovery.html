@@ -21,10 +21,11 @@
 <body>
   <main>
     <h1>Aeterna Family Recovery</h1>
-    <p>On your second device, open the encrypted archive with the recovery key you saved separately. Choose a file, select Verify and recover, then open the downloaded file. This page works offline.</p>
-    <form>
-      <label for="archive">Aeterna archive</label>
-      <input id="archive" type="file" accept=".aeterna" required>
+    <p>This viewer works offline. You'll need the encrypted archive and the recovery key saved with it.</p>
+    <form novalidate>
+      <label for="archive">Aeterna archive (.aeterna)</label>
+      <input id="archive" type="file" aria-describedby="archive-help" required>
+      <p id="archive-help">Choose the file saved by <strong>Download encrypted archive</strong> in AI Archivist. Look in Downloads for a file ending in .aeterna.</p>
       <label for="key">Recovery key</label>
       <input id="key" type="password" autocomplete="off" spellcheck="false" required>
       <button>Open collection</button>
@@ -44,21 +45,39 @@
     const story = get('story');
     const form = document.querySelector('form');
     const open = form.querySelector('button');
+    const archiveInput = get('archive');
+    const keyInput = get('key');
+    archiveInput.addEventListener('change', () => {
+      archiveInput.removeAttribute('aria-invalid');
+      status.textContent = archiveInput.files.length ? 'Archive selected. Enter its recovery key and choose Open collection.' : '';
+    });
+    keyInput.addEventListener('input', () => keyInput.removeAttribute('aria-invalid'));
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const archive = archiveInput.files[0];
+      if (!archive) {
+        status.textContent = 'Choose your encrypted .aeterna archive before opening the collection.';
+        archiveInput.setAttribute('aria-invalid', 'true');
+        archiveInput.focus();
+        return;
+      }
+      const secret = keyInput.value.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(secret)) {
+        status.textContent = 'Enter the 64-character recovery key saved with this archive.';
+        keyInput.setAttribute('aria-invalid', 'true');
+        keyInput.focus();
+        return;
+      }
       open.disabled = true;
       files.replaceChildren();
       heading.textContent = '';
       story.textContent = '';
       status.textContent = 'Unlocking collection…';
       try {
-        const archive = get('archive').files[0];
-        const secret = get('key').value.trim().toLowerCase();
-        if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('Enter the 64-character recovery key.');
         if (!window.crypto?.subtle) throw new Error('Open this viewer in a current browser with Web Crypto support.');
         const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), byte => parseInt(byte, 16)), 'AES-GCM', false, ['decrypt']);
         const header = await archive.slice(0, 24).arrayBuffer();
-        if (header.byteLength !== 24 || decoder.decode(header.slice(0, 8)) !== 'AETERNA1') throw new Error('Choose a valid Aeterna archive.');
+        if (header.byteLength !== 24 || decoder.decode(header.slice(0, 8)) !== 'AETERNA1') throw new Error('This file is not an encrypted Aeterna archive. Choose the file saved by Download encrypted archive.');
         const indexSize = new DataView(header).getUint32(20);
         if (indexSize < 16 || indexSize > 8 * 1024 * 1024 || indexSize + 24 > archive.size) throw new Error('The archive index is damaged.');
         const rawIndex = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: header.slice(8, 20) }, key, await archive.slice(24, 24 + indexSize).arrayBuffer());

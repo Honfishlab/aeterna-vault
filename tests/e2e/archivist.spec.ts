@@ -168,6 +168,13 @@ test('builds a private emergency binder from PDF and image text and verifies a f
   try {
     const viewer = await secondDevice.newPage();
     await viewer.goto(pathToFileURL(viewerPath).href);
+    await viewer.getByLabel('Recovery key').fill(key);
+    await viewer.getByRole('button', { name: 'Open collection' }).click();
+    await expect(viewer.getByRole('status')).toContainText('Choose your encrypted .aeterna archive');
+    await expect(viewer.getByLabel('Aeterna archive')).toBeFocused();
+    await viewer.getByLabel('Aeterna archive').setInputFiles(viewerPath);
+    await viewer.getByRole('button', { name: 'Open collection' }).click();
+    await expect(viewer.getByRole('status')).toContainText('This file is not an encrypted Aeterna archive');
     await viewer.getByLabel('Aeterna archive').setInputFiles({ name: 'binder.aeterna', mimeType: 'application/octet-stream', buffer: archive });
     await viewer.getByLabel('Recovery key').fill(key);
     await viewer.getByRole('button', { name: 'Open collection' }).click();

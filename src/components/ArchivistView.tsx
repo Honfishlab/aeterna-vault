@@ -233,7 +233,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
     </section>}
     {phase === 'delivery' && <section className="cosmic-card-gold space-y-5 rounded-3xl p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-2xl font-bold text-[#FFF2A8]">{binder ? 'Your Family Emergency Binder' : 'Your recovery kit'}</h2>{!busy && !receipt && <button className={secondary} onClick={() => setPhase('review')}>Return to review</button>}</div>
-      <p>Keep the encrypted package and offline viewer together. Save the recovery key separately in a place your intended recipient can access.</p>
+      <p>Download both the encrypted .aeterna archive and the offline viewer. When you open the viewer, select the .aeterna file and enter its recovery key. Save the key separately in a place your intended recipient can access.</p>
       <label className="block space-y-2"><span className="inline-flex items-center gap-2"><KeyRound size={18} />Recovery key</span><input className={`${field} font-mono`} value={recoveryKey} readOnly onFocus={event => event.currentTarget.select()} /></label>
       <label className="flex gap-3"><input type="checkbox" checked={keySaved} onChange={event => setKeySaved(event.target.checked)} />I saved the recovery key separately.</label>
       <div className="flex flex-wrap gap-3"><button className={primary} disabled={busy || !keySaved} onClick={exportPackage}><Download size={18} />Download encrypted archive</button><a className={secondary} href="/aeterna-recovery.html" download><BookOpen size={18} />Download offline viewer</a>{binder
