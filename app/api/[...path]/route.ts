@@ -11,6 +11,7 @@ import { arweaveConfigured, arweavePrice, arweaveTransactionStatus, arweaveWalle
 import { buildArweaveCollectionHtml } from "../../../server/arweaveCollection";
 import { startArweaveWorker } from "../../../server/arweaveWorker";
 import { rateLimit } from "../../../server/security";
+import { archivistOrders } from "../../../server/archivistOrders";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -122,6 +123,7 @@ async function requestBody(request: Request) {
 
 export async function GET(request: Request) {
   const route = routeName(request);
+  if (route === 'archivist/orders') return archivistOrders(request);
 
   if (route === "audit/files") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -396,8 +398,8 @@ export async function GET(request: Request) {
       const user = await authenticatedUser(request);
       if (!user) return json({ error: "Authentication required." }, 401);
       const mediaId = route.split("/")[1];
-      const quality = new URL(request.url).searchParams.get("quality") === "mobile" ? "mobile" : "standard";
-      const rows = await query<{ object_key: string; content_type: string; original_name: string }>("SELECT COALESCE(CASE WHEN $4=$$mobile$$ THEN playback_variants->>$$mobile$$ END,playback_object_key,object_key) AS object_key,CASE WHEN playback_object_key IS NOT NULL THEN $$video/mp4$$ ELSE content_type END AS content_type,original_name FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 AND deleted_at IS NULL LIMIT 1", [mediaId, user.id, "ready", quality]);
+      const quality = new URL(request.url).searchParams.get("quality");
+      const rows = await query<{ object_key: string; content_type: string; original_name: string }>("SELECT CASE WHEN $4=$$original$$ THEN object_key ELSE COALESCE(CASE WHEN $4=$$mobile$$ THEN playback_variants->>$$mobile$$ END,playback_object_key,object_key) END AS object_key,CASE WHEN $4 IS DISTINCT FROM $$original$$ AND playback_object_key IS NOT NULL THEN $$video/mp4$$ ELSE content_type END AS content_type,original_name FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 AND deleted_at IS NULL LIMIT 1", [mediaId, user.id, "ready", quality]);
       if (!rows[0]) return json({ error: "Media object not found." }, 404);
       const { client, GetObjectCommand } = await r2Modules();
       const object = await client.send(new GetObjectCommand({ Bucket: r2Bucket(), Key: rows[0].object_key, Range: request.headers.get("range") || undefined }));
@@ -458,6 +460,11 @@ export async function POST(request: Request) {
     return json({ error: error?.message === 'REQUEST_TOO_LARGE' ? 'Request exceeds the 16 MB service limit.' : 'Invalid JSON request.' }, error?.message === 'REQUEST_TOO_LARGE' ? 413 : 400);
   }
 
+  if (route === 'archivist/orders') {
+    if (!sameOrigin(request)) return json({ error: 'Cross-site request rejected.' }, 403);
+    return archivistOrders(request, body && typeof body === 'object' ? body : {});
+  }
+
   if (["arweave/passphrases/save", "arweave/passphrases/delete", "arweave/passphrases/retrieved", "arweave/collection/publish", "arweave/archive/presign", "arweave/archive/complete", "arweave/archive/link", "arweave/archive/retry", "notifications/read", "notifications/clear", "auth/register", "auth/login", "auth/logout", "auth/request-reset", "auth/reset-password", "auth/request-verification", "auth/verify-email", "account/profile", "account/password", "account/session/revoke", "account/delete", "vault/sync", "media/presign", "media/complete", "media/trash", "media/restore", "media/trash-album", "media/restore-album", "media/purge-album", "media/thumbnail/select", "integrations/google/import", "integrations/google/disconnect", "import-jobs/queue-drive", "integrations/google-photos/session", "integrations/google-photos/queue", "import-jobs/cancel", "import-jobs/retry", "import-jobs/session-action", "import-jobs/acknowledge"].includes(route) && !sameOrigin(request)) return json({ error: "Cross-site request rejected." }, 403);
 
   if (route === "arweave/passphrases/save") {
@@ -497,7 +504,7 @@ export async function POST(request: Request) {
     const albumByMediaId=new Map<string,string>();
     for(const memory of memories){if(memory?.mediaId&&memory?.albumName&&!albumByMediaId.has(String(memory.mediaId)))albumByMediaId.set(String(memory.mediaId),String(memory.albumName));}
     if(allFiles){
-      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
+      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL AND (encryption_metadata->>'format') IS DISTINCT FROM 'aeterna-package-v1' ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
       if(!archives.length)return json({error:"No confirmed Arweave archives are available."},409);
     }else{
       const mediaIds=[...new Set<string>(memories.filter((item:any)=>String(item?.albumName||"").toLowerCase()===albumName!.toLowerCase()&&item?.mediaId).map((item:any)=>String(item.mediaId)))];

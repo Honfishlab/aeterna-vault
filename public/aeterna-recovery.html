@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:">
+  <title>Aeterna Family Recovery</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { max-width: 56rem; padding: 2rem; margin: auto; color: #e8ddf5; background: #120b21; font: 1rem/1.55 system-ui, sans-serif; }
+    h1, h2, h3 { color: #fff2a8; }
+    label, input, button { display: block; margin: .5rem 0; }
+    input, button { padding: .65rem; border-radius: .4rem; }
+    input[type=password] { width: min(100%, 42rem); }
+    button { background: #f5d77f; color: #120b21; border: 0; font-weight: bold; cursor: pointer; }
+    article { border-bottom: 1px solid #7353a0; padding-bottom: .75rem; overflow-wrap: anywhere; }
+    #story { white-space: pre-wrap; }
+    [role=status] { color: #f5d77f; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Aeterna Family Recovery</h1>
+    <p>Open your encrypted archive with the recovery key that was saved separately. This page works offline in a browser with Web Crypto support.</p>
+    <form>
+      <label for="archive">Aeterna archive</label>
+      <input id="archive" type="file" accept=".aeterna" required>
+      <label for="key">Recovery key</label>
+      <input id="key" type="password" autocomplete="off" spellcheck="false" required>
+      <button>Open collection</button>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <section id="files" aria-label="Archived files"></section>
+  </main>
+  <script>
+    'use strict';
+    const get = id => document.getElementById(id);
+    const decoder = new TextDecoder();
+    const status = get('status');
+    const files = get('files');
+    const heading = get('title');
+    const story = get('story');
+    const form = document.querySelector('form');
+    const open = form.querySelector('button');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      open.disabled = true;
+      files.replaceChildren();
+      heading.textContent = '';
+      story.textContent = '';
+      status.textContent = 'Unlocking collection…';
+      try {
+        const archive = get('archive').files[0];
+        const secret = get('key').value.trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('Enter the 64-character recovery key.');
+        if (!window.crypto?.subtle) throw new Error('Open this viewer in a current browser with Web Crypto support.');
+        const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), byte => parseInt(byte, 16)), 'AES-GCM', false, ['decrypt']);
+        const header = await archive.slice(0, 24).arrayBuffer();
+        if (header.byteLength !== 24 || decoder.decode(header.slice(0, 8)) !== 'AETERNA1') throw new Error('Choose a valid Aeterna archive.');
+        const indexSize = new DataView(header).getUint32(20);
+        if (indexSize < 16 || indexSize > 8 * 1024 * 1024 || indexSize + 24 > archive.size) throw new Error('The archive index is damaged.');
+        const rawIndex = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: header.slice(8, 20) }, key, await archive.slice(24, 24 + indexSize).arrayBuffer());
+        const index = JSON.parse(decoder.decode(rawIndex));
+        let offset = 24 + indexSize;
+        if (!Array.isArray(index.files) || index.files.length > 500) throw new Error('The archive index is damaged.');
+        const entries = index.files.map(entry => {
+          const start = offset;
+          if (!Number.isSafeInteger(entry.size) || entry.size < 16 || start + entry.size > archive.size) throw new Error('A file is missing or damaged.');
+          offset += entry.size;
+          return { entry, start, end: offset };
+        });
+        if (offset !== archive.size) throw new Error('The archive size does not match the index.');
+        heading.textContent = index.title;
+        story.textContent = index.story;
+        get('key').value = '';
+        status.textContent = `${entries.length} files in the collection. Recover a file to verify its contents.`;
+        for (const { entry, start, end } of entries) {
+          const row = document.createElement('article');
+          const name = document.createElement('h3');
+          const caption = document.createElement('p');
+          const button = document.createElement('button');
+          name.textContent = entry.name;
+          caption.textContent = [entry.group, entry.caption].filter(Boolean).join(' · ');
+          button.textContent = 'Verify and recover';
+          button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+              const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) }, key, await archive.slice(start, end).arrayBuffer());
+              const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', plain)), byte => byte.toString(16).padStart(2, '0')).join('');
+              if (actual !== entry.hash) throw new Error('Hash mismatch.');
+              const url = URL.createObjectURL(new Blob([plain], { type: 'application/octet-stream' }));
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = entry.name;
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 30000);
+              status.textContent = `Verified and recovered ${entry.name}.`;
+            } catch {
+              status.textContent = `Could not verify ${entry.name}. Try an intact copy of the archive.`;
+            } finally {
+              button.disabled = false;
+            }
+          });
+          row.append(name, caption, button);
+          files.append(row);
+        }
+      } catch (error) {
+        status.textContent = error.name === 'OperationError' ? 'The recovery key is incorrect or the archive is damaged.' : error.message;
+      } finally {
+        open.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

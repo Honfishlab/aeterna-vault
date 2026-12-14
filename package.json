@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vinext dev",
-    "build": "vinext build && node scripts/patch-vinext-worker.mjs && mkdir -p dist/.openai && cp .openai/hosting.json dist/.openai/hosting.json",
+    "build": "vinext build && node scripts/patch-vinext-worker.mjs && node scripts/copy-hosting-config.mjs",
     "start": "vinext start",
     "clean": "rm -rf dist .vinext .vite",
     "lint": "tsc --noEmit",

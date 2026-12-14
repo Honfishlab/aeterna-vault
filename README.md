@@ -10,6 +10,16 @@ Pull requests and pushes to `main` run TypeScript validation, authentication
 unit tests, the Playwright browser suite, and a production build. Run the same
 gate locally with `npm run check`.
 
+## AI Archivist
+
+Open `/#archivist` to gather files or review stored originals from a vault album. The browser checks exact duplicates, suggests similar images, and groups files using dates in filenames or existing folders. The review screen is local to the current tab. Customers can optionally send reduced photo previews to the configured Gemini service for caption suggestions. The document workflow has no AI preview or permanent-publication option.
+
+Approve the selection to download an encrypted `.aeterna` archive and `aeterna-recovery.html`. Keep the recovery key separately. To verify a handoff, open the viewer on another device, select the package, enter the key, and restore an item. The viewer uses Web Crypto, verifies the restored file's SHA-256 hash, and works offline. The inventory and printable storybook downloads contain readable personal details. Store those separately or only distribute them as intended.
+
+Signed-in customers can explicitly queue a permanent encrypted package up to 100 MB. Wait for the receipt to show confirmation, then retain a copy of the receipt and its gateway URL. The package works with the downloaded offline viewer and recovery key. Standard vault viewing copies use the existing private R2 delivery path. Arweave album-name tags are disabled for new transactions. Previously submitted metadata remains on the network.
+
+Migration `020_archivist_orders` enables quote requests and status tracking. Set `ARCHIVIST_STAFF_EMAILS` to a comma-separated list of verified Aeterna account emails to enable the staff queue. Staff can add an optional Stripe Payment Link to a quote and record payment after checking the provider. The workflow does not automatically reconcile payments, invoice renewals, or grant vault access to staff.
+
 ## Local setup
 
 1. Run `npm install`.
