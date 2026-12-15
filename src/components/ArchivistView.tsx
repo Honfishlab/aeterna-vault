@@ -14,6 +14,7 @@ const field = 'w-full rounded-xl border border-[#DFB260]/35 bg-[#120B21] p-3 tex
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#F5D77F] px-5 py-2 font-bold text-[#120B21] hover:bg-[#FFF2A8] disabled:opacity-50';
 const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#DFB260]/40 px-4 py-2 text-[#FFF2A8] hover:bg-[#DFB260]/15 disabled:opacity-50';
 const projects = [BINDER_PROJECT, 'Family photos and videos', 'My life story', 'Remembering someone'];
+const recoveryViewerUrl = '/aeterna-recovery.html?view=gallery';
 
 interface PhotoQueue {
   part: number;
@@ -364,9 +365,9 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
       <div className="flex flex-wrap gap-3">
         <button className={primary} disabled={busy || !keySaved} onClick={exportPackage}><Download size={18} />Download encrypted archive</button>
         {(prepared?.browserId || downloaded) && <a className={secondary}
-          href={prepared?.browserId ? `/aeterna-recovery.html#archive=${prepared.browserId}` : '/aeterna-recovery.html'}
+          href={prepared?.browserId ? `${recoveryViewerUrl}#archive=${prepared.browserId}` : recoveryViewerUrl}
           target="_blank" rel="noopener noreferrer"><BookOpen size={18} aria-hidden="true" />Open recovery viewer</a>}
-        <a className={secondary} href="/aeterna-recovery.html" download><Download size={18} aria-hidden="true" />Download offline viewer</a>
+        <a className={secondary} href={recoveryViewerUrl} download><Download size={18} aria-hidden="true" />Download offline viewer</a>
       </div>
       {message && <p role="status" className="text-[#FFF2A8]">{message}</p>}
       <p className="text-sm text-[#D8CCE8]">For another device, bring <strong className="break-all">{archiveFilename}</strong> and the offline viewer. Open <strong>aeterna-recovery.html</strong> in a browser and choose the archive.</p>

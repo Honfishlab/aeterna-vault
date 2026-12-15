@@ -26,7 +26,7 @@ test('review a collection, exclude duplicates and recover the original in the st
   const viewerTab = page.waitForEvent('popup');
   await page.getByRole('link', { name: 'Open recovery viewer' }).click();
   const viewer = await viewerTab;
-  await expect(viewer).toHaveURL(/\/aeterna-recovery\.html#archive=[0-9a-f]{24}$/);
+  await expect(viewer).toHaveURL(/\/aeterna-recovery\.html\?view=gallery#archive=[0-9a-f]{24}$/);
   await expect(viewer.getByRole('heading', { name: 'Aeterna Family Recovery' })).toBeVisible();
   await context.setOffline(true);
   const archiveList = viewer.getByRole('combobox', { name: 'Choose an archive' });
@@ -51,6 +51,8 @@ test('review a collection, exclude duplicates and recover the original in the st
   const encrypted = readFileSync(await (await encryptedDownload).path());
   expect(encrypted.includes(original)).toBe(false);
   expect(encrypted.includes(Buffer.from('birthday-20250803.txt'))).toBe(false);
+  await viewer.getByRole('button', { name: 'Lock collection' }).click();
+  await expect(viewer.getByRole('article')).toHaveCount(0);
   await expect(archiveList.getByRole('option', { name: /Birthday-archive\.aeterna · Created/ })).toHaveCount(1);
   await viewer.getByRole('button', { name: 'Remove browser copy' }).click();
   await expect(savedArchive).toHaveCount(0);
@@ -211,6 +213,13 @@ test('builds a private emergency binder from PDF and image text and verifies a f
     await viewer.getByRole('combobox', { name: 'Choose an archive' }).selectOption({ index: 1 });
     await viewer.getByLabel('Recovery key').fill(key);
     await viewer.getByRole('button', { name: 'Open collection' }).click();
+    const photo = viewer.getByRole('button', { name: 'View photo scan-13.png' });
+    await expect(photo.getByRole('img')).toHaveJSProperty('naturalWidth', 640);
+    await photo.click();
+    const preview = viewer.getByRole('dialog');
+    await expect(preview.getByRole('img')).toHaveJSProperty('naturalWidth', 800);
+    await preview.getByRole('button', { name: 'Close preview' }).click();
+    await expect(preview).toBeHidden();
     const recoveredDownload = viewer.waitForEvent('download');
     await viewer.getByRole('article').filter({ hasText: 'Home policy' }).getByRole('button', { name: 'Verify and recover' }).click();
     const recovered = readFileSync(await (await recoveredDownload).path());

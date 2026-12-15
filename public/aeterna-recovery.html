@@ -7,13 +7,16 @@
   <title>Aeterna Family Recovery</title>
   <style>
     * { box-sizing: border-box; }
-    body { max-width: 56rem; padding: 2rem; margin: auto; color: #e8ddf5; background: #120b21; font: 1rem/1.55 system-ui, sans-serif; }
+    body { max-width: 76rem; padding: clamp(1rem, 4vw, 3rem); margin: auto; color: #e8ddf5; background: radial-gradient(ellipse at top right, #291a43, #120b21 35rem); font: 1rem/1.55 system-ui, sans-serif; }
     h1, h2, h3 { color: #fff2a8; }
     label, input, button, select { display: block; margin: .5rem 0; }
     [hidden] { display: none; }
     input, button, select { padding: .65rem; border-radius: .4rem; }
-    input[type=password] { width: min(100%, 42rem); }
+    input[type=password] { width: min(100%, 42rem); border: 1px solid #9376b8; background: #120b21; color: #fff2a8; font: inherit; }
     button { background: #f5d77f; color: #120b21; border: 0; font-weight: bold; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    :focus-visible { outline: 2px solid #fff2a8; outline-offset: 3px; }
+    #intro, form { max-width: 54rem; }
     .archives { padding: 1rem 1.25rem; border: 1px solid #7353a0; border-radius: .75rem; margin: 1.5rem 0; background: #1b122e; }
     .archives h2 { margin: 0; font-size: 1.25rem; }
     .archives p { margin: .5rem 0; }
@@ -21,18 +24,44 @@
     .archives details { margin-top: 1rem; }
     .archives summary { cursor: pointer; color: #fff2a8; }
     .file-pickers { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
-    .file-pickers input { max-width: 100%; }
+    .file-pickers > div, .file-pickers input { min-width: 0; max-width: 100%; }
     .secondary { background: transparent; color: #fff2a8; border: 1px solid #9376b8; }
     #status { overflow-wrap: anywhere; }
-    article { border-bottom: 1px solid #7353a0; padding-bottom: .75rem; overflow-wrap: anywhere; }
+    .collection-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem 1.25rem; padding: clamp(1rem, 3vw, 1.75rem); border: 1px solid #957140; border-radius: 1rem; background: linear-gradient(120deg, #2c1947, #1c142e 67%, #35253e); }
+    #title { margin: 0; font: bold clamp(1.55rem, 3.5vw, 2.3rem)/1.2 Georgia, serif; overflow-wrap: anywhere; }
     #story { white-space: pre-wrap; }
+    #story:empty, #status:empty { display: none; }
+    #collection-count { margin: .45rem 0 0; }
+    #files { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .tile { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid #80664e; border-radius: .95rem; background: #1b112d; overflow-wrap: anywhere; }
+    .tile-media { position: relative; display: grid; width: 100%; aspect-ratio: 4 / 3; place-items: center; margin: 0; padding: 0; border: 0; border-radius: 0; background: radial-gradient(ellipse, #3d2a58, #211638 70%); color: #e6d6f4; }
+    button.tile-media { cursor: zoom-in; }
+    .tile-media:focus-visible { outline-offset: -4px; }
+    .tile-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .tile-media .preview-label { position: absolute; right: .55rem; bottom: .55rem; padding: .2rem .55rem; border-radius: .4rem; background: #120b21e8; color: #fff2a8; font-size: .75rem; }
+    .file-type { display: grid; min-width: 3.25rem; min-height: 3.5rem; place-items: center; padding: .5rem; border: 1px solid #ab8ecb; border-radius: .5rem; color: #ffe4a0; font-size: .8rem; font-weight: 700; }
+    .tile-body { display: flex; flex: 1; flex-direction: column; gap: .4rem; padding: clamp(.6rem, 2vw, 1rem); }
+    .tile-body h3 { margin: 0; color: #fff3d2; font-size: .95rem; font-weight: 650; line-height: 1.35; }
+    .tile-body p { margin: 0; color: #d0bddf; font-size: .8rem; }
+    .tile-body button { align-self: flex-start; margin: auto 0 0; }
+    .tile-body [role=status] { font-size: .8rem; }
+    .tile-body [role=status]:empty { display: none; }
+    .pages { display: flex; justify-content: center; align-items: center; gap: .9rem; margin: .8rem 0; }
+    dialog { width: min(92vw, 56rem); max-height: 90dvh; padding: 1rem; border: 1px solid #957140; border-radius: 1rem; background: #1b112d; color: #e8ddf5; }
+    dialog::backdrop { background: #090511dc; }
+    .preview-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+    .preview-header h2, #preview-caption { margin: .35rem 0; overflow-wrap: anywhere; }
+    #preview-photo img { display: block; max-width: 100%; max-height: 68dvh; margin: auto; object-fit: contain; }
     [role=status] { color: #f5d77f; }
+    @media (max-width: 61rem) { #files { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 44rem) { #files { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; } }
+    @media (max-width: 22rem) { #files { grid-template-columns: minmax(0, 1fr); } }
   </style>
 </head>
 <body>
   <main>
     <h1>Aeterna Family Recovery</h1>
-    <p>Open your encrypted archive with its recovery key. Your browser reads both on this device, and recovery works offline.</p>
+    <p id="intro">Open your encrypted archive with its recovery key. Your browser reads both on this device, and recovery works offline.</p>
     <form novalidate>
       <section class="archives" aria-labelledby="archives-heading">
         <h2 id="archives-heading">Choose an archive</h2>
@@ -60,9 +89,27 @@
       <button id="open" type="submit">Open collection</button>
     </form>
     <p id="status" role="status" aria-live="polite"></p>
-    <h2 id="title"></h2>
-    <p id="story"></p>
-    <section id="files" aria-label="Archived files"></section>
+    <section id="collection" aria-labelledby="title" hidden>
+      <header class="collection-header">
+        <div><h2 id="title" tabindex="-1"></h2><p id="collection-count"></p></div>
+        <button class="secondary" id="lock" type="button">Lock collection</button>
+      </header>
+      <p id="story"></p>
+      <section id="files" aria-label="Archived files"></section>
+      <nav class="pages" id="pages" aria-label="Gallery pages" hidden>
+        <button class="secondary" id="previous" type="button">Previous</button>
+        <span id="page-count" aria-live="polite"></span>
+        <button class="secondary" id="next" type="button">Next</button>
+      </nav>
+    </section>
+    <dialog aria-labelledby="preview-title">
+      <div class="preview-header">
+        <h2 id="preview-title">Photo preview</h2>
+        <button class="secondary" id="close-preview" type="button">Close preview</button>
+      </div>
+      <div id="preview-photo"></div>
+      <p id="preview-caption"></p>
+    </dialog>
   </main>
   <script>
     'use strict';
@@ -85,6 +132,222 @@
     let folderItems = [];
     let listed = new Map();
     let directFile;
+    let unlocked;
+    let page = 0;
+    const pageSize = 24;
+    const thumbnailUrls = new Set();
+    const thumbnailJobs = [];
+    let activeThumbnails = 0;
+    const dialog = document.querySelector('dialog');
+    const previewPhoto = get('preview-photo');
+    let previewUrl;
+    let previewRequest = 0;
+    const imageTypes = {
+      jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+      gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', heic: 'image/heic',
+      heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff',
+    };
+
+    function imageType(entry) {
+      if (Object.values(imageTypes).includes(entry.type)) return entry.type;
+      const extension = entry.name.split('.').pop().toLowerCase();
+      return Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
+    }
+
+    async function verifiedBytes(collection, { entry, start, end }) {
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) },
+        collection.key, await collection.archive.slice(start, end).arrayBuffer());
+      const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', plain)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      if (actual !== entry.hash) throw new Error('Hash mismatch.');
+      return plain;
+    }
+
+    async function thumbnail(blob) {
+      const source = URL.createObjectURL(blob);
+      try {
+        const image = new Image();
+        image.src = source;
+        await image.decode();
+        const scale = Math.min(1, 640 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#211638';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        return await new Promise((resolve, reject) => canvas.toBlob(
+          result => result ? resolve(result) : reject(new Error('Preview unavailable.')), 'image/jpeg', .82));
+      } finally {
+        URL.revokeObjectURL(source);
+      }
+    }
+
+    async function loadThumbnail({ collection, file, media, type, caption }) {
+      if (!media.isConnected) return;
+      try {
+        const plain = await verifiedBytes(collection, file);
+        if (!media.isConnected) return;
+        const reduced = await thumbnail(new Blob([plain], { type }));
+        if (!media.isConnected) return;
+        const image = new Image();
+        image.alt = caption || file.entry.name;
+        const url = URL.createObjectURL(reduced);
+        thumbnailUrls.add(url);
+        image.src = url;
+        const label = document.createElement('span');
+        label.className = 'preview-label';
+        label.textContent = 'View photo';
+        label.setAttribute('aria-hidden', 'true');
+        media.replaceChildren(image, label);
+        media.disabled = false;
+      } catch {
+        if (media.isConnected) media.textContent = 'Preview unavailable';
+      }
+    }
+
+    function startThumbnails() {
+      while (activeThumbnails < 2 && thumbnailJobs.length) {
+        activeThumbnails++;
+        loadThumbnail(thumbnailJobs.shift()).finally(() => {
+          activeThumbnails--;
+          startThumbnails();
+        });
+      }
+    }
+
+    function clearThumbnails() {
+      thumbnailJobs.length = 0;
+      files.replaceChildren();
+      for (const url of thumbnailUrls) URL.revokeObjectURL(url);
+      thumbnailUrls.clear();
+    }
+
+    async function previewFile(collection, file, type, caption) {
+      const request = ++previewRequest;
+      get('preview-title').textContent = file.entry.name;
+      get('preview-caption').textContent = caption;
+      previewPhoto.textContent = 'Opening photo…';
+      dialog.showModal();
+      try {
+        const plain = await verifiedBytes(collection, file);
+        if (!dialog.open || request !== previewRequest) return;
+        const image = new Image();
+        image.alt = caption || file.entry.name;
+        previewUrl = URL.createObjectURL(new Blob([plain], { type }));
+        image.src = previewUrl;
+        image.addEventListener('error', () => { if (image.isConnected) previewPhoto.textContent = 'Preview unavailable.'; });
+        previewPhoto.replaceChildren(image);
+      } catch {
+        if (dialog.open && request === previewRequest) previewPhoto.textContent = 'Could not verify this photo.';
+      }
+    }
+
+    dialog.addEventListener('close', () => {
+      previewRequest++;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = undefined;
+      previewPhoto.replaceChildren();
+      get('preview-title').textContent = '';
+      get('preview-caption').textContent = '';
+    });
+    get('close-preview').addEventListener('click', () => dialog.close());
+
+    function archiveTile(collection, file) {
+      const { entry } = file;
+      const type = imageType(entry);
+      const caption = entry.caption || '';
+      const row = document.createElement('article');
+      row.className = 'tile';
+      const media = document.createElement(type ? 'button' : 'div');
+      media.className = 'tile-media';
+      if (type) {
+        media.type = 'button';
+        media.disabled = true;
+        media.textContent = 'Preparing photo…';
+        media.setAttribute('aria-label', `View photo ${entry.name}`);
+        media.addEventListener('click', () => previewFile(collection, file, type, caption));
+        thumbnailJobs.push({ collection, file, media, type, caption });
+      } else {
+        const format = document.createElement('span');
+        format.className = 'file-type';
+        const extension = /\.([a-z0-9]{1,5})$/i.exec(entry.name);
+        format.textContent = extension ? extension[1].toUpperCase() : 'FILE';
+        media.append(format);
+      }
+      const body = document.createElement('div');
+      body.className = 'tile-body';
+      const label = document.createElement('h3');
+      label.textContent = entry.binder?.title || caption || entry.name;
+      const details = document.createElement('p');
+      const group = entry.group === 'Date to review' ? '' : entry.group;
+      details.textContent = (entry.binder
+        ? [entry.name, entry.binder.category, entry.binder.renewalDate && `Renewal or expiry ${entry.binder.renewalDate}`]
+        : [label.textContent !== entry.name && entry.name, group]).filter(Boolean).join(' · ');
+      const recover = document.createElement('button');
+      recover.textContent = 'Verify and recover';
+      const result = document.createElement('span');
+      result.setAttribute('role', 'status');
+      recover.addEventListener('click', async () => {
+        recover.disabled = true;
+        result.textContent = 'Verifying file…';
+        try {
+          const plain = await verifiedBytes(collection, file);
+          if (!row.isConnected) return;
+          const url = URL.createObjectURL(new Blob([plain], { type: 'application/octet-stream' }));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = entry.name;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          result.textContent = 'Verified. Your browser will save the file to Downloads or ask where to save it.';
+        } catch {
+          result.textContent = `Could not verify ${entry.name}. Try an intact copy of the archive.`;
+        } finally {
+          recover.disabled = false;
+        }
+      });
+      body.append(label);
+      if (details.textContent) body.append(details);
+      body.append(recover, result);
+      row.append(media, body);
+      return row;
+    }
+
+    function renderPage() {
+      clearThumbnails();
+      const total = Math.ceil(unlocked.entries.length / pageSize);
+      const start = page * pageSize;
+      files.append(...unlocked.entries.slice(start, start + pageSize).map(file => archiveTile(unlocked, file)));
+      get('pages').hidden = total < 2;
+      get('previous').disabled = page === 0;
+      get('next').disabled = page >= total - 1;
+      get('page-count').textContent = `Page ${page + 1} of ${total}`;
+      startThumbnails();
+    }
+
+    function movePage(direction) {
+      page += direction;
+      renderPage();
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView();
+    }
+
+    get('previous').addEventListener('click', () => movePage(-1));
+    get('next').addEventListener('click', () => movePage(1));
+    get('lock').addEventListener('click', () => {
+      if (dialog.open) dialog.close();
+      unlocked = undefined;
+      clearThumbnails();
+      heading.textContent = '';
+      story.textContent = '';
+      get('collection-count').textContent = '';
+      get('collection').hidden = true;
+      get('intro').hidden = false;
+      form.hidden = false;
+      keyInput.focus();
+    });
 
     function renderArchives() {
       const selected = archiveList.value;
@@ -222,9 +485,6 @@
         return;
       }
       open.disabled = true;
-      files.replaceChildren();
-      heading.textContent = '';
-      story.textContent = '';
       status.textContent = 'Unlocking collection…';
       try {
         if (!window.crypto?.subtle) throw new Error('Open this viewer in a current browser with Web Crypto support.');
@@ -239,50 +499,23 @@
         if (!Array.isArray(index.files) || index.files.length > 500) throw new Error('The archive index is damaged.');
         const entries = index.files.map(entry => {
           const start = offset;
-          if (!Number.isSafeInteger(entry.size) || entry.size < 16 || start + entry.size > archive.size) throw new Error('A file is missing or damaged.');
+          if (typeof entry?.name !== 'string' || !Number.isSafeInteger(entry.size) || entry.size < 16 || start + entry.size > archive.size) throw new Error('A file is missing or damaged.');
           offset += entry.size;
           return { entry, start, end: offset };
         });
         if (offset !== archive.size) throw new Error('The archive size does not match the index.');
         heading.textContent = index.title;
         story.textContent = index.story;
-        get('key').value = '';
-        status.textContent = `${entries.length} files in the collection. Recover a file to verify its contents.`;
-        for (const { entry, start, end } of entries) {
-          const row = document.createElement('article');
-          const name = document.createElement('h3');
-          const caption = document.createElement('p');
-          const button = document.createElement('button');
-          const result = document.createElement('span');
-          result.setAttribute('role', 'status');
-          name.textContent = entry.binder?.title || entry.name;
-          caption.textContent = entry.binder
-            ? [entry.name, entry.binder.category, entry.binder.renewalDate && `Renewal or expiry ${entry.binder.renewalDate}`].filter(Boolean).join(' · ')
-            : [entry.group, entry.caption].filter(Boolean).join(' · ');
-          button.textContent = 'Verify and recover';
-          button.addEventListener('click', async () => {
-            button.disabled = true;
-            result.textContent = 'Verifying file…';
-            try {
-              const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) }, key, await archive.slice(start, end).arrayBuffer());
-              const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', plain)), byte => byte.toString(16).padStart(2, '0')).join('');
-              if (actual !== entry.hash) throw new Error('Hash mismatch.');
-              const url = URL.createObjectURL(new Blob([plain], { type: 'application/octet-stream' }));
-              const link = document.createElement('a');
-              link.href = url;
-              link.download = entry.name;
-              link.click();
-              setTimeout(() => URL.revokeObjectURL(url), 30000);
-              result.textContent = 'Verified. Your browser will save the file to Downloads or ask where to save it.';
-            } catch {
-              result.textContent = `Could not verify ${entry.name}. Try an intact copy of the archive.`;
-            } finally {
-              button.disabled = false;
-            }
-          });
-          row.append(name, caption, button, result);
-          files.append(row);
-        }
+        unlocked = { key, archive, entries };
+        page = 0;
+        renderPage();
+        keyInput.value = '';
+        status.textContent = '';
+        get('collection-count').textContent = `${entries.length} ${entries.length === 1 ? 'file' : 'files'} in the collection.`;
+        form.hidden = true;
+        get('intro').hidden = true;
+        get('collection').hidden = false;
+        heading.focus();
       } catch (error) {
         status.textContent = error.name === 'OperationError' ? 'The recovery key is incorrect or the archive is damaged.' : error.message;
       } finally {
