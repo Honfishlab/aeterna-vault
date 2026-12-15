@@ -330,10 +330,16 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
     {phase === 'delivery' && <section className="cosmic-card-gold space-y-5 rounded-3xl p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-2xl font-bold text-[#FFF2A8]">{binder ? 'Your Family Emergency Binder' : 'Your recovery kit'}</h2>{!busy && !receipt && <button className={secondary} onClick={() => { setUseAi(false); setPhase('review'); }}>Return to review</button>}</div>
       {queue && <p className="text-[#FFF2A8]">Part {queue.part} of {queue.total} · Label this key with the part number. Each part has its own key.</p>}
-      <p>Download both the encrypted .aeterna archive and the offline viewer. When you open the viewer, select the .aeterna file and enter its recovery key. Save the key separately in a place your intended recipient can access.</p>
+      <p>Save the recovery key separately, then download your encrypted archive. Use the recovery viewer to open the archive and check that you can recover a file.</p>
       <label className="block space-y-2"><span className="inline-flex items-center gap-2"><KeyRound size={18} />Recovery key</span><input className={`${field} font-mono`} value={recoveryKey} readOnly onFocus={event => event.currentTarget.select()} /></label>
       <label className="flex gap-3"><input type="checkbox" checked={keySaved} onChange={event => setKeySaved(event.target.checked)} />I saved the recovery key separately.</label>
-      <div className="flex flex-wrap gap-3"><button className={primary} disabled={busy || !keySaved} onClick={exportPackage}><Download size={18} />Download encrypted archive</button><a className={secondary} href="/aeterna-recovery.html" download><BookOpen size={18} />Download offline viewer</a>{binder
+      <div className="flex flex-wrap gap-3">
+        <button className={primary} disabled={busy || !keySaved} onClick={exportPackage}><Download size={18} />Download encrypted archive</button>
+        <a className={secondary} href="/aeterna-recovery.html" target="_blank" rel="noopener noreferrer"><BookOpen size={18} aria-hidden="true" />Open recovery viewer</a>
+        <a className={secondary} href="/aeterna-recovery.html" download><Download size={18} aria-hidden="true" />Download offline viewer</a>
+      </div>
+      <p className="text-sm text-[#D8CCE8]">In the viewer, choose <strong className="break-all">{archiveName(name)}.aeterna</strong> from Downloads and enter this key. To recover offline on another device, save the offline viewer and open <strong>aeterna-recovery.html</strong> there in a browser.</p>
+      <div className="flex flex-wrap gap-3">{binder
         ? <button className={secondary} onClick={() => downloadBlob(`${archiveName(name)}-emergency-binder.html`, makeFamilyBinder(selected, name, story))}>Download printable binder</button>
         : <button className={secondary} onClick={exportReport}>Download private inventory</button>}</div>
       {!binder && <button className={secondary} disabled={busy} onClick={() => run(async () => downloadBlob(`${archiveName(name)}-storybook.html`, await makeStorybook(selected, name, story)))}>Download printable storybook</button>}
@@ -361,7 +367,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
                   </>}
       </section>}
       {downloaded && <div className="space-y-4 rounded-2xl border border-[#DFB260]/25 p-4">
-        <p>On another device, open the viewer, choose the package, enter the key and verify and recover a file.</p>
+        <p>After opening the collection, choose <strong>Verify and recover</strong> beside a file to save a verified copy.</p>
         {binder ? <>
           <label className={`relative cursor-pointer ${secondary}`}>Check a recovered file<input type="file" aria-label="Check a recovered file" className="absolute inset-0 cursor-pointer opacity-0" disabled={busy} onChange={verifyRecoveredFile} /></label>
           <p className="text-sm text-[#D8CCE8]">Bring the recovered file back here to check that it matches the original. The check runs on this device.</p>

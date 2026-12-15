@@ -13,6 +13,7 @@
     input, button { padding: .65rem; border-radius: .4rem; }
     input[type=password] { width: min(100%, 42rem); }
     button { background: #f5d77f; color: #120b21; border: 0; font-weight: bold; cursor: pointer; }
+    #status { overflow-wrap: anywhere; }
     article { border-bottom: 1px solid #7353a0; padding-bottom: .75rem; overflow-wrap: anywhere; }
     #story { white-space: pre-wrap; }
     [role=status] { color: #f5d77f; }
@@ -21,11 +22,11 @@
 <body>
   <main>
     <h1>Aeterna Family Recovery</h1>
-    <p>This viewer works offline. You'll need the encrypted archive and the recovery key saved with it.</p>
+    <p>Open your encrypted archive with its recovery key. Your browser reads both on this device, and recovery works offline.</p>
     <form novalidate>
       <label for="archive">Aeterna archive (.aeterna)</label>
-      <input id="archive" type="file" aria-describedby="archive-help" required>
-      <p id="archive-help">Choose the file saved by <strong>Download encrypted archive</strong> in AI Archivist. Look in Downloads for a file ending in .aeterna.</p>
+      <input id="archive" type="file" accept=".aeterna" aria-describedby="archive-help" required>
+      <p id="archive-help">Click <strong>Choose File</strong>, then select the <strong>.aeterna</strong> file in Downloads. This is the file saved by <strong>Download encrypted archive</strong> in AI Archivist.</p>
       <label for="key">Recovery key</label>
       <input id="key" type="password" autocomplete="off" spellcheck="false" required>
       <button>Open collection</button>
@@ -49,7 +50,8 @@
     const keyInput = get('key');
     archiveInput.addEventListener('change', () => {
       archiveInput.removeAttribute('aria-invalid');
-      status.textContent = archiveInput.files.length ? 'Archive selected. Enter its recovery key and choose Open collection.' : '';
+      const archive = archiveInput.files[0];
+      status.textContent = archive ? `Selected ${archive.name}. Enter its recovery key and choose Open collection.` : '';
     });
     keyInput.addEventListener('input', () => keyInput.removeAttribute('aria-invalid'));
     form.addEventListener('submit', async event => {
@@ -100,6 +102,8 @@
           const name = document.createElement('h3');
           const caption = document.createElement('p');
           const button = document.createElement('button');
+          const result = document.createElement('span');
+          result.setAttribute('role', 'status');
           name.textContent = entry.binder?.title || entry.name;
           caption.textContent = entry.binder
             ? [entry.name, entry.binder.category, entry.binder.renewalDate && `Renewal or expiry ${entry.binder.renewalDate}`].filter(Boolean).join(' · ')
@@ -107,6 +111,7 @@
           button.textContent = 'Verify and recover';
           button.addEventListener('click', async () => {
             button.disabled = true;
+            result.textContent = 'Verifying file…';
             try {
               const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) }, key, await archive.slice(start, end).arrayBuffer());
               const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', plain)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -117,14 +122,14 @@
               link.download = entry.name;
               link.click();
               setTimeout(() => URL.revokeObjectURL(url), 30000);
-              status.textContent = `Verified and recovered ${entry.name}.`;
+              result.textContent = 'Verified. Your browser will save the file to Downloads or ask where to save it.';
             } catch {
-              status.textContent = `Could not verify ${entry.name}. Try an intact copy of the archive.`;
+              result.textContent = `Could not verify ${entry.name}. Try an intact copy of the archive.`;
             } finally {
               button.disabled = false;
             }
           });
-          row.append(name, caption, button);
+          row.append(name, caption, button, result);
           files.append(row);
         }
       } catch (error) {

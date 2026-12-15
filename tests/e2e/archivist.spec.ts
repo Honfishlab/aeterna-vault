@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 const customer = { id: 'archivist-customer', name: 'Family archivist', email: 'archive@example.com', role: 'Vault Owner' };
 
-test('review a collection, exclude duplicates and recover the original in the standalone viewer', async ({ page, browser }) => {
+test('review a collection, exclude duplicates and recover the original in the standalone viewer', async ({ page, context }) => {
   await page.goto('/#archivist');
   await expect(page.getByRole('heading', { name: 'Build your family archive' })).toBeVisible({ timeout: 15_000 });
   await page.getByLabel('Collection type').selectOption('Family photos and videos');
@@ -29,10 +29,12 @@ test('review a collection, exclude duplicates and recover the original in the st
   expect(encrypted.includes(original)).toBe(false);
   expect(encrypted.includes(Buffer.from('birthday-20250803.txt'))).toBe(false);
 
-  const independent = await browser.newContext();
-  const viewer = await independent.newPage();
-  await viewer.goto('/aeterna-recovery.html');
-  await independent.setOffline(true);
+  const viewerTab = page.waitForEvent('popup');
+  await page.getByRole('link', { name: 'Open recovery viewer' }).click();
+  const viewer = await viewerTab;
+  await expect(viewer).toHaveURL(/\/aeterna-recovery\.html$/);
+  await expect(viewer.getByRole('heading', { name: 'Aeterna Family Recovery' })).toBeVisible();
+  await context.setOffline(true);
   await viewer.getByLabel('Aeterna archive').setInputFiles({ name: 'family.aeterna', mimeType: 'application/octet-stream', buffer: encrypted });
   await viewer.getByLabel('Recovery key').fill('0'.repeat(64));
   await viewer.getByRole('button', { name: 'Open collection' }).click();
@@ -46,7 +48,7 @@ test('review a collection, exclude duplicates and recover the original in the st
   const recovered = await recoveredDownload;
   expect(recovered.suggestedFilename()).toBe('birthday-20250803.txt');
   expect(readFileSync(await recovered.path())).toEqual(original);
-  await independent.close();
+  await expect(viewer.getByRole('article').getByRole('status')).toContainText('Verified.');
 });
 
 test('only queues an opaque encrypted package after explicit approval', async ({ page }) => {
