@@ -13,6 +13,7 @@ import { buildArweaveCollectionHtml } from "../../../server/arweaveCollection";
 import { startArweaveWorker } from "../../../server/arweaveWorker";
 import { rateLimit } from "../../../server/security";
 import { archivistOrders } from "../../../server/archivistOrders";
+import { captionRequest, parseCaptions, readCaptionPreviews } from "../../../server/archivistCaptions";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -85,6 +86,8 @@ async function walletAddress(jwk: Record<string, any>) {
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
+class GeminiRateLimitError extends Error {}
+
 function gemini() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
@@ -102,7 +105,9 @@ function gemini() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          signal: input.signal,
         });
+        if (response.status === 429) throw new GeminiRateLimitError();
         if (!response.ok) throw new Error(`Gemini API returned ${response.status}`);
         const data: any = await response.json();
         const text = data.candidates?.[0]?.content?.parts?.map((part: any) => part.text || '').join('') || '';
@@ -477,6 +482,35 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const route = routeName(request);
+  if (route === 'ai/archivist-captions') {
+    if (!request.headers.get('origin') || !sameOrigin(request)) return json({ error: 'Cross-site request rejected.' }, 403);
+    let previews: string[];
+    try {
+      previews = await readCaptionPreviews(request);
+    } catch (error) {
+      if (error instanceof RangeError) return json({ error: 'Use JPEG previews up to 512 KB each.' }, 413);
+      return json({ error: 'Send one to six JPEG previews.' }, 400);
+    }
+
+    const ai = gemini();
+    if (!ai) return json({ error: 'AI captions are unavailable.' }, 503);
+    try {
+      if (!(await rateLimit(request, 'archivist-captions', 90, 15))) {
+        return json({ error: 'Caption limit reached. Try again in 15 minutes.' }, 429);
+      }
+      const response = await ai.models.generateContent({
+        model: modelName(),
+        ...captionRequest(previews),
+        signal: AbortSignal.timeout(35_000),
+      });
+      const captions = parseCaptions(response.text, previews.length);
+      return json({ captions });
+    } catch (error) {
+      if (error instanceof GeminiRateLimitError) return json({ error: 'AI captions are busy. Try again later.' }, 429);
+      return json({ error: 'AI captions are temporarily unavailable. Try again later.' }, 503);
+    }
+  }
+
   let body: any;
   try {
     body = await requestBody(request);
