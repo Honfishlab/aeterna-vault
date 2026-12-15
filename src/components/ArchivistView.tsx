@@ -22,6 +22,11 @@ interface PhotoQueue {
   previousCaptions: Map<string, string>;
 }
 
+interface PreparedArchive {
+  blob: Blob;
+  browserId: string | null;
+}
+
 function archiveName(title: string) {
   return title.normalize('NFKD').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 80) || 'family-archive';
 }
@@ -42,6 +47,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
   const [useAi, setUseAi] = useState(false);
   const [recoveryKey, setRecoveryKey] = useState('');
   const [keySaved, setKeySaved] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedArchive | null>(null);
   const [downloaded, setDownloaded] = useState<Blob | null>(null);
   const [approvePermanent, setApprovePermanent] = useState(false);
   const [receipt, setReceipt] = useState('');
@@ -57,20 +63,28 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
   const duplicates = items.filter(item => item.duplicate).length;
   const baseName = title.trim() || project;
   const name = queue ? `Part ${queue.part} of ${queue.total} · ${baseName}` : baseName;
+  const archiveFilename = `${archiveName(name)}.aeterna`;
   const binder = project === BINDER_PROJECT;
   const photoReview = phase === 'review' && !binder && items.some(item => item.captionSource);
 
   function approve() {
-    setRecoveryKey(newRecoveryKey());
+    const key = newRecoveryKey();
+    setRecoveryKey(key);
     setKeySaved(false);
+    setPrepared(null);
     setDownloaded(null);
     setApprovePermanent(false);
     setReceipt('');
     setRestored(false);
     setUseAi(false);
-    setMessage('');
     setPhase('delivery');
     window.scrollTo({ top: 0 });
+    void run(async () => {
+      const archive = await prepareArchive(key);
+      setMessage(archive.browserId
+        ? 'Collection ready to open in the recovery viewer.'
+        : 'Collection ready to download. Select the downloaded archive in the recovery viewer.');
+    });
   }
 
   function changeFiles() {
@@ -96,6 +110,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
   function reviewNewFiles(newQueue?: PhotoQueue) {
     if (previousReview) setStory('');
     setQueue(newQueue);
+    setPrepared(null);
     setDownloaded(null);
     setRecoveryKey('');
     setKeySaved(false);
@@ -187,17 +202,25 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
     void intake(files);
   }
 
+  async function prepareArchive(key: string): Promise<PreparedArchive> {
+    setMessage('Preparing your encrypted archive…');
+    const blob = await makeRecoveryPackage(selected, name, story, key, count =>
+      setMessage(`Encrypting ${count} of ${selected.length} files…`));
+    const browserId = await rememberRecoveryArchive(archiveFilename, blob).catch(() => null);
+    const archive = { blob, browserId };
+    setPrepared(archive);
+    return archive;
+  }
+
   async function exportPackage() {
     await run(async () => {
-      const blob = downloaded ?? await makeRecoveryPackage(selected, name, story, recoveryKey, count => setMessage(`Encrypting ${count} of ${selected.length} files…`));
+      const { blob, browserId } = prepared ?? await prepareArchive(recoveryKey);
       setDownloaded(blob);
       if (binder && !downloaded) setDeliverySeconds(Math.round((performance.now() - intakeStarted) / 1000));
-      const filename = `${archiveName(name)}.aeterna`;
-      const listed = await rememberRecoveryArchive(filename, blob).then(() => true, () => false);
-      downloadBlob(filename, blob);
-      setMessage(listed
-        ? 'Archive ready. You can also select it in the recovery viewer on this browser.'
-        : 'Archive ready. Use the downloaded file to open it in the recovery viewer.');
+      downloadBlob(archiveFilename, blob);
+      setMessage(browserId
+        ? 'Download started. You can also open this collection in the recovery viewer.'
+        : 'Download started. Choose the downloaded archive in the recovery viewer.');
     });
   }
 
@@ -335,15 +358,18 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
     {phase === 'delivery' && <section className="cosmic-card-gold space-y-5 rounded-3xl p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-2xl font-bold text-[#FFF2A8]">{binder ? 'Your Family Emergency Binder' : 'Your recovery kit'}</h2>{!busy && !receipt && <button className={secondary} onClick={() => { setUseAi(false); setPhase('review'); }}>Return to review</button>}</div>
       {queue && <p className="text-[#FFF2A8]">Part {queue.part} of {queue.total} · Label this key with the part number. Each part has its own key.</p>}
-      <p>Save the recovery key separately, then download your encrypted archive. Use the recovery viewer to open the archive and check that you can recover a file.</p>
+      <p>Save the recovery key separately. Use it to open this collection in the viewer, and download the encrypted archive for your backup.</p>
       <label className="block space-y-2"><span className="inline-flex items-center gap-2"><KeyRound size={18} />Recovery key</span><input className={`${field} font-mono`} value={recoveryKey} readOnly onFocus={event => event.currentTarget.select()} /></label>
       <label className="flex gap-3"><input type="checkbox" checked={keySaved} onChange={event => setKeySaved(event.target.checked)} />I saved the recovery key separately.</label>
       <div className="flex flex-wrap gap-3">
         <button className={primary} disabled={busy || !keySaved} onClick={exportPackage}><Download size={18} />Download encrypted archive</button>
-        <a className={secondary} href="/aeterna-recovery.html" target="_blank" rel="noopener noreferrer"><BookOpen size={18} aria-hidden="true" />Open recovery viewer</a>
+        {(prepared?.browserId || downloaded) && <a className={secondary}
+          href={prepared?.browserId ? `/aeterna-recovery.html#archive=${prepared.browserId}` : '/aeterna-recovery.html'}
+          target="_blank" rel="noopener noreferrer"><BookOpen size={18} aria-hidden="true" />Open recovery viewer</a>}
         <a className={secondary} href="/aeterna-recovery.html" download><Download size={18} aria-hidden="true" />Download offline viewer</a>
       </div>
-      <p className="text-sm text-[#D8CCE8]">Select <strong className="break-all">{archiveName(name)}.aeterna</strong> in the recovery viewer, or choose it from Downloads. For another device, bring the downloaded archive and offline viewer and open <strong>aeterna-recovery.html</strong> in a browser.</p>
+      {message && <p role="status" className="text-[#FFF2A8]">{message}</p>}
+      <p className="text-sm text-[#D8CCE8]">For another device, bring <strong className="break-all">{archiveFilename}</strong> and the offline viewer. Open <strong>aeterna-recovery.html</strong> in a browser and choose the archive.</p>
       <div className="flex flex-wrap gap-3">{binder
         ? <button className={secondary} onClick={() => downloadBlob(`${archiveName(name)}-emergency-binder.html`, makeFamilyBinder(selected, name, story))}>Download printable binder</button>
         : <button className={secondary} onClick={exportReport}>Download private inventory</button>}</div>
@@ -360,7 +386,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
       {binder && <p className="text-sm text-[#D8CCE8]">Open the printable binder in a browser to print it or save it as a PDF. Keep it private.</p>}
       {!binder && <section className="space-y-3 rounded-2xl border border-[#DFB260]/25 p-4" aria-labelledby="permanent-copy-title">
         <h3 id="permanent-copy-title" className="font-semibold text-[#FFF2A8]">Optional permanent copy on Arweave</h3>
-        {receipt ? <ArchiveProgress receiptUrl={receipt} /> : !downloaded ? <p>Click <strong>Download encrypted archive</strong> to prepare the .aeterna file for this step.</p>
+        {receipt ? <ArchiveProgress receiptUrl={receipt} /> : !downloaded ? <p>Click <strong>Download encrypted archive</strong> to save your local copy before this step.</p>
           : downloaded.size > 100 * 1024 * 1024 ? <p>Arweave copies are limited to 100 MB. Your encrypted archive is available for offline recovery.</p>
             : !signedIn ? <button className={secondary} onClick={onSignIn}>Sign in to preserve a permanent copy</button>
               : publicationAvailable === null ? <p role="status">Checking Arweave publishing availability…</p>
@@ -382,7 +408,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
         </> : <label className="flex gap-3"><input type="checkbox" checked={restored} onChange={event => setRestored(event.target.checked)} />I opened a recovered file on another device.</label>}
       </div>}
     </section>}
-    {message && <p role="status" className="text-[#FFF2A8]">{message}</p>}
+    {message && phase !== 'delivery' && <p role="status" className="text-[#FFF2A8]">{message}</p>}
     {error && <p role="alert" className="rounded-xl border border-rose-300/40 bg-rose-950/40 p-3 text-rose-100">{error}</p>}
     {phase === 'intake' && <><PrivateBinders signedIn={signedIn} onSignIn={onSignIn} /><ArchivistOrders signedIn={signedIn} onSignIn={onSignIn} /></>}
   </div>;

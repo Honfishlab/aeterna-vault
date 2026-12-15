@@ -47,4 +47,5 @@ export async function rememberRecoveryArchive(name: string, blob: Blob) {
   } finally {
     database.close();
   }
+  return id;
 }

@@ -23,23 +23,15 @@ test('review a collection, exclude duplicates and recover the original in the st
   await expect(page.getByLabel('Group for birthday-20250803.txt')).toHaveValue('2025-08');
   await page.getByRole('button', { name: 'Approve collection' }).click();
   const secret = await page.getByRole('textbox', { name: 'Recovery key', exact: true }).inputValue();
-  await page.getByText('I saved the recovery key separately.').click();
-  const encryptedDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download encrypted archive' }).click();
-  const encrypted = readFileSync(await (await encryptedDownload).path());
-  expect(encrypted.includes(original)).toBe(false);
-  expect(encrypted.includes(Buffer.from('birthday-20250803.txt'))).toBe(false);
-
   const viewerTab = page.waitForEvent('popup');
   await page.getByRole('link', { name: 'Open recovery viewer' }).click();
   const viewer = await viewerTab;
-  await expect(viewer).toHaveURL(/\/aeterna-recovery\.html$/);
+  await expect(viewer).toHaveURL(/\/aeterna-recovery\.html#archive=[0-9a-f]{24}$/);
   await expect(viewer.getByRole('heading', { name: 'Aeterna Family Recovery' })).toBeVisible();
   await context.setOffline(true);
   const archiveList = viewer.getByRole('combobox', { name: 'Choose an archive' });
   const savedArchive = archiveList.getByRole('option', { name: /Birthday-archive\.aeterna · Created/ });
-  await expect(savedArchive).toBeAttached();
-  await archiveList.selectOption(await savedArchive.getAttribute('value') as string);
+  await expect(savedArchive).toHaveJSProperty('selected', true);
   await viewer.getByLabel('Recovery key').fill('0'.repeat(64));
   await viewer.getByRole('button', { name: 'Open collection' }).click();
   await expect(viewer.getByRole('status')).toContainText('recovery key is incorrect');
@@ -53,6 +45,13 @@ test('review a collection, exclude duplicates and recover the original in the st
   expect(recovered.suggestedFilename()).toBe('birthday-20250803.txt');
   expect(readFileSync(await recovered.path())).toEqual(original);
   await expect(viewer.getByRole('article').getByRole('status')).toContainText('Verified.');
+  await page.getByText('I saved the recovery key separately.').click();
+  const encryptedDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download encrypted archive' }).click();
+  const encrypted = readFileSync(await (await encryptedDownload).path());
+  expect(encrypted.includes(original)).toBe(false);
+  expect(encrypted.includes(Buffer.from('birthday-20250803.txt'))).toBe(false);
+  await expect(archiveList.getByRole('option', { name: /Birthday-archive\.aeterna · Created/ })).toHaveCount(1);
   await viewer.getByRole('button', { name: 'Remove browser copy' }).click();
   await expect(savedArchive).toHaveCount(0);
   // A fresh viewer in the same browser sees the updated list after removal.
@@ -93,7 +92,7 @@ test('only queues an opaque encrypted package after explicit approval', async ({
   await page.getByLabel('Choose archive files').setInputFiles({ name: 'Private name.txt', mimeType: 'text/plain', buffer: Buffer.from('Private story') });
   await page.getByRole('button', { name: 'Approve collection' }).click();
   await expect(page.getByRole('heading', { name: 'Optional permanent copy on Arweave' })).toBeVisible();
-  await expect(page.getByText('to prepare the .aeterna file for this step.')).toBeVisible();
+  await expect(page.getByText('to save your local copy before this step.')).toBeVisible();
   await page.getByText('I saved the recovery key separately.').click();
   await page.getByRole('button', { name: 'Download encrypted archive' }).click();
   const queue = page.getByRole('button', { name: 'Queue permanent copy' });

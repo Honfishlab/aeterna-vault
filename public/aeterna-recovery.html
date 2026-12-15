@@ -36,7 +36,7 @@
     <form novalidate>
       <section class="archives" aria-labelledby="archives-heading">
         <h2 id="archives-heading">Choose an archive</h2>
-        <p id="archive-list-help">Recent Aeterna downloads on this browser appear here. To list older archives, choose a folder such as Downloads.</p>
+        <p id="archive-list-help">Collections prepared by Aeterna in this browser appear here. To list saved archives, choose a folder such as Downloads.</p>
         <select id="archive-list" aria-labelledby="archives-heading" aria-describedby="archive-list-help" disabled>
           <option value="">Checking for recent archives…</option>
         </select>
@@ -131,6 +131,14 @@
           blob: record.blob, saved: true,
         }));
         renderArchives();
+        const archiveId = new URLSearchParams(location.hash.slice(1)).get('archive');
+        const selected = listed.get(`saved:${archiveId}`);
+        if (selected && !directFile && !archiveList.value) {
+          archiveList.value = selected.id;
+          removeArchive.hidden = false;
+          showSelection(selected.name);
+          keyInput.focus();
+        }
       }).catch(() => {
         get('archive-list-help').textContent = 'Choose a folder on your device to list your archived files.';
         renderArchives();
