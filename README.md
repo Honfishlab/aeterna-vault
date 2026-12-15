@@ -10,6 +10,26 @@ Pull requests and pushes to `main` run TypeScript validation, authentication
 unit tests, the Playwright browser suite, and a production build. Run the same
 gate locally with `npm run check`.
 
+## AI Archivist
+
+Open `/#archivist` to start a Family Emergency Binder. Drop PDFs, document photos, or text files into the browser. Text extraction, English OCR, duplicate checks, and filing suggestions run on the device. Review insurance, property records, and emergency contacts, then download the printable index and encrypted recovery package. PDF suggestions inspect up to three pages, with OCR available on the first two pages. Unreadable scans can be filed manually. See [the concierge pilot guide](docs/FAMILY_BINDER_PILOT.md) for the handoff and pilot measures.
+
+Signed-in families can save a private encrypted binder copy up to 100 MB and retrieve it under Saved family binders. The account stores the encrypted package and basic storage metadata. The browser keeps the original filenames, titles, dates, and recovery key out of the upload. The printable index is readable and should be kept private. Family Emergency Binders stay on the private storage and offline recovery path.
+
+For photos, choose **Family photos and videos** or a story project. Add local files or choose a stored vault album. The browser builds a gallery of 24 tiles per page, excludes exact duplicates by default within each part, groups similar photos for comparison, and suggests labels from available JPEG capture dates, filenames and folders. Open a tile to enlarge it, change its caption, or move through the photos. Approval includes selected files across every page of the current part.
+
+Larger local selections open in numbered parts of up to 500 files and 500 MB each. Keep the tab open while working through them. Each part has a separate archive and recovery key. Save both before continuing to the next part. Aeterna reuses captions from exact matches in earlier parts of the same selection. Individual files and existing vault albums must fit in a single part.
+
+Select **Automatically caption my photos** before adding files or start captioning selected photos during review. With this permission, the browser sends batches of up to six reduced JPEG previews (640 pixels on the longest side) through Aeterna to Gemini. The browser omits filenames and embedded metadata. Anything visible in a preview can still be seen by Gemini. The Archivist leaves existing descriptions and manual edits in place. You can stop, retry missing captions, or approve without waiting by stopping first. Photos that the browser cannot preview can still be included and labeled manually. Emergency binder documents stay outside this captioning flow.
+
+Approve the selection to download an encrypted `.aeterna` archive and `aeterna-recovery.html`. Keep the recovery key separately. To verify a handoff, open the viewer on another device, select the package, enter the key, and restore an item. The viewer uses Web Crypto, verifies the restored file's SHA-256 hash, and works offline. The inventory and printable storybook downloads contain readable personal details. Store those separately or only distribute them as intended.
+
+Signed-in customers can explicitly queue a permanent encrypted media package up to 100 MB. Wait for confirmation, then retain the receipt with its Arweave raw-data and fallback gateway links. The package works with the downloaded offline viewer and recovery key. Standard vault viewing copies use the existing private R2 delivery path. Arweave album-name tags are disabled for new transactions. Previously submitted metadata remains on the network.
+
+Apply migration `021_arweave_worker_checkpoint` before enabling the archive worker. Configure `ARWEAVE_MAX_FEE_WINSTON` as a positive per-transaction maximum on the web service. An unset cap blocks signing. Use `ARWEAVE_WORKER_JOB_ID` to pin a staging worker to a single synthetic job and disable collection publishing there. A signed transaction is saved before any upload attempt. Retries reuse its identity, and the receipt becomes recoverable after both gateways return matching bytes. Jobs already in flight under the previous worker are marked for reconciliation if they lack a checkpoint.
+
+Migration `020_archivist_orders` enables quote requests and status tracking. Set `ARCHIVIST_STAFF_EMAILS` to a comma-separated list of verified Aeterna account emails to enable the staff queue. Staff can add an optional Stripe Payment Link to a quote and record payment after checking the provider. The workflow does not automatically reconcile payments, invoice renewals, or grant vault access to staff.
+
 ## Local setup
 
 1. Run `npm install`.

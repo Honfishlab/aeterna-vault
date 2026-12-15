@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const root = path.resolve('dist/server');
@@ -38,11 +39,11 @@ fs.renameSync(bundledSsrEntry, ssrEntry);
 const bundledSsr = fs.readFileSync(ssrEntry, 'utf8');
 // Esbuild renames Vinext's generated require shim as the bundle graph changes.
 // Match that generated identifier instead of coupling this patch to one build.
-const workerSsr = bundledSsr.replace(/\bO\d+\(`react-dom`\)/g, 'require_react_dom()');
+const workerSsr = bundledSsr.replace(/\b[A-Za-z_$][\w$]*\(([`'"])react-dom\1\)/g, 'require_react_dom()');
 if (workerSsr === bundledSsr) throw new Error('Bundled SSR React DOM require was not found.');
 fs.writeFileSync(ssrEntry, workerSsr);
 const entry = path.join(root, 'index.js');
-const builtModule = await import(path.toNamespacedPath(entry) + '?build=' + Date.now());
+const builtModule = await import(pathToFileURL(entry).href + '?build=' + Date.now());
 const builtHomeResponse = await builtModule.default(new Request('http://localhost/'));
 if (!builtHomeResponse.ok) throw new Error('Failed to prerender production homepage.');
 const builtHome = await builtHomeResponse.text();

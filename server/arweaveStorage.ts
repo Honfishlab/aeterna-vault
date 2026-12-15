@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type Transaction from "arweave/node/lib/transaction";
 
 const MAX_DIRECT_BYTES = 100 * 1024 * 1024;
 
@@ -44,12 +45,21 @@ export async function arweavePrice(bytes: number) {
   return { winston: String(winston), ar: api.ar.winstonToAr(String(winston)) };
 }
 
-export async function uploadEncryptedArchive(input: { data: Uint8Array; jobId: string; mediaId?: string | null; albumName?: string | null; payloadHash: string; contentType: string }) {
+export type SignedArchive = Omit<ReturnType<Transaction['toJSON']>, 'data'>;
+
+function enforceArchiveFee(reward: string) {
+  const limit = process.env.ARWEAVE_MAX_FEE_WINSTON?.trim();
+  if (!limit || !/^\d+$/.test(limit) || BigInt(limit) <= 0n) throw new Error('ARWEAVE_FEE_LIMIT_NOT_CONFIGURED');
+  if (!/^\d+$/.test(reward) || BigInt(reward) > BigInt(limit)) throw new Error('ARWEAVE_FEE_LIMIT_EXCEEDED');
+}
+
+export async function signEncryptedArchive(input: { data: Uint8Array; jobId: string; mediaId?: string | null; payloadHash: string; contentType: string }) {
   if (input.data.byteLength > MAX_DIRECT_BYTES) throw new Error("ARWEAVE_DIRECT_UPLOAD_LIMIT");
   if (sha256Hex(input.data) !== input.payloadHash.toLowerCase()) throw new Error("ARCHIVE_HASH_MISMATCH");
   const api = await client();
   const jwk = wallet();
   const transaction = await api.createTransaction({ data: input.data }, jwk);
+  enforceArchiveFee(transaction.reward);
   const tags: Array<[string,string]> = [
     ["App-Name","Aeterna-Vault"],
     ["App-Version","1"],
@@ -61,20 +71,39 @@ export async function uploadEncryptedArchive(input: { data: Uint8Array; jobId: s
     ["Schema-Version","1"],
   ];
   if (input.mediaId) tags.push(["Media-Id",input.mediaId]);
-  if (input.albumName) tags.push(["Album-Name",input.albumName.slice(0,200)]);
   for (const [name,value] of tags) transaction.addTag(name,value);
   await api.transactions.sign(transaction,jwk);
-  const uploader = await api.transactions.getUploader(transaction);
-  while (!uploader.isComplete) await uploader.uploadChunk();
-  return { transactionId: transaction.id, rewardWinston: String(transaction.reward), owner: await api.wallets.jwkToAddress(jwk) };
+  const { data: _payload, ...signed } = transaction.toJSON();
+  return signed;
+}
+
+export async function submitSignedArchive(signed: SignedArchive, data: Uint8Array) {
+  enforceArchiveFee(signed.reward);
+  if (signed.target || signed.quantity !== '0' || Number(signed.data_size) !== data.byteLength) throw new Error('ARWEAVE_CHECKPOINT_INVALID');
+  const api = await client();
+  const transaction = api.transactions.fromRaw({ ...signed, data });
+  const root = transaction.data_root;
+  await transaction.prepareChunks(data);
+  if (transaction.data_root !== root || !await api.transactions.verify(transaction)) throw new Error('ARWEAVE_CHECKPOINT_INVALID');
+  const status = await api.transactions.getStatus(signed.id);
+  const accepted = status.status === 200 || status.status === 202;
+  const fresh = await api.transactions.getUploader(transaction);
+  if (accepted && fresh.totalChunks <= 1) return;
+  const uploader = accepted ? await api.transactions.getUploader({ ...fresh.toJSON(), txPosted: true }, data) : fresh;
+  while (!uploader.isComplete) {
+    await uploader.uploadChunk();
+    if (uploader.lastResponseError) throw new Error('ARWEAVE_CHUNK_UPLOAD_FAILED');
+  }
 }
 
 export async function uploadArweaveCollectionPage(input: { html: string; collectionId: string; title: string; manifestHash: string; itemCount: number }) {
+  if (process.env.ARWEAVE_WORKER_JOB_ID?.trim()) throw new Error('ARWEAVE_COLLECTION_PUBLISH_DISABLED_FOR_PINNED_WORKER');
   const data = new TextEncoder().encode(input.html);
   if (data.byteLength > MAX_DIRECT_BYTES) throw new Error("ARWEAVE_COLLECTION_PAGE_TOO_LARGE");
   const api = await client();
   const jwk = wallet();
   const transaction = await api.createTransaction({ data }, jwk);
+  enforceArchiveFee(transaction.reward);
   const tags: Array<[string,string]> = [
     ["App-Name","Aeterna-Vault"], ["App-Version","1"], ["Content-Type","text/html; charset=utf-8"],
     ["Type","Aeterna-Archive-Collection"], ["Collection-Id",input.collectionId], ["Manifest-SHA256",input.manifestHash],
@@ -93,15 +122,22 @@ export async function arweaveTransactionStatus(transactionId: string) {
   return { status: status.status, confirmed: status.status === 200 && Boolean(status.confirmed), blockHeight: status.confirmed?.block_height || null, confirmations: status.confirmed?.number_of_confirmations || 0 };
 }
 
+export function archiveGatewayLinks(transactionId: string) {
+  const id = encodeURIComponent(transactionId);
+  const primary = (process.env.ARWEAVE_GATEWAY_URL || 'https://arweave.net').replace(/\/+$/, '');
+  const secondary = (process.env.ARWEAVE_SECONDARY_GATEWAY_URL || 'https://ardrive.net').replace(/\/+$/, '');
+  return {
+    gatewayUrl: `${primary}${primary === 'https://arweave.net' ? '/raw' : ''}/${id}`,
+    fallbackGatewayUrl: `${secondary}${secondary === 'https://arweave.net' ? '/raw' : ''}/${id}`,
+  };
+}
+
 export async function verifyArweavePayload(transactionId: string, expectedHash: string) {
-  const gateways = [
-    process.env.ARWEAVE_GATEWAY_URL || "https://arweave.net",
-    process.env.ARWEAVE_SECONDARY_GATEWAY_URL || "https://ardrive.net",
-  ].map(value => value.endsWith("/") ? value.slice(0, -1) : value);
+  const gateways = [...new Set(Object.values(archiveGatewayLinks(transactionId)))];
   const expected = expectedHash.toLowerCase();
   const results = await Promise.all(gateways.map(async gateway => {
     try {
-      const response = await fetch(gateway + "/" + encodeURIComponent(transactionId));
+      const response = await fetch(gateway, { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) return { gateway, verified:false, status:response.status, hash:null, size:null };
       const data = new Uint8Array(await response.arrayBuffer());
       const hash = sha256Hex(data);
