@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const customer = { id: 'archivist-customer', name: 'Family archivist', email: 'archive@example.com', role: 'Vault Owner' };
@@ -35,7 +36,10 @@ test('review a collection, exclude duplicates and recover the original in the st
   await expect(viewer).toHaveURL(/\/aeterna-recovery\.html$/);
   await expect(viewer.getByRole('heading', { name: 'Aeterna Family Recovery' })).toBeVisible();
   await context.setOffline(true);
-  await viewer.getByLabel('Aeterna archive').setInputFiles({ name: 'family.aeterna', mimeType: 'application/octet-stream', buffer: encrypted });
+  const archiveList = viewer.getByRole('combobox', { name: 'Choose an archive' });
+  const savedArchive = archiveList.getByRole('option', { name: /Birthday-archive\.aeterna · Created/ });
+  await expect(savedArchive).toBeAttached();
+  await archiveList.selectOption(await savedArchive.getAttribute('value') as string);
   await viewer.getByLabel('Recovery key').fill('0'.repeat(64));
   await viewer.getByRole('button', { name: 'Open collection' }).click();
   await expect(viewer.getByRole('status')).toContainText('recovery key is incorrect');
@@ -49,6 +53,12 @@ test('review a collection, exclude duplicates and recover the original in the st
   expect(recovered.suggestedFilename()).toBe('birthday-20250803.txt');
   expect(readFileSync(await recovered.path())).toEqual(original);
   await expect(viewer.getByRole('article').getByRole('status')).toContainText('Verified.');
+  await viewer.getByRole('button', { name: 'Remove browser copy' }).click();
+  await expect(savedArchive).toHaveCount(0);
+  // A fresh viewer in the same browser sees the updated list after removal.
+  await context.setOffline(false);
+  await viewer.reload();
+  await expect(archiveList.getByRole('option', { name: 'No archives listed yet' })).toBeAttached();
 });
 
 test('only queues an opaque encrypted package after explicit approval', async ({ page }) => {
@@ -183,7 +193,23 @@ test('builds a private emergency binder from PDF and image text and verifies a f
     await viewer.getByLabel('Aeterna archive').setInputFiles(viewerPath);
     await viewer.getByRole('button', { name: 'Open collection' }).click();
     await expect(viewer.getByRole('status')).toContainText('This file is not an encrypted Aeterna archive');
-    await viewer.getByLabel('Aeterna archive').setInputFiles({ name: 'binder.aeterna', mimeType: 'application/octet-stream', buffer: archive });
+    const directory = testInfo.outputPath('downloaded-archives');
+    mkdirSync(directory, { recursive: true });
+    const oldCopy = join(directory, 'old-binder.aeterna');
+    const newCopy = join(directory, 'binder.aeterna');
+    writeFileSync(oldCopy, archive);
+    writeFileSync(newCopy, archive);
+    writeFileSync(join(directory, 'notes.txt'), 'Unrelated download');
+    const oldDate = new Date('2024-01-10T12:00:00Z');
+    const newDate = new Date('2025-06-14T12:00:00Z');
+    utimesSync(oldCopy, oldDate, oldDate);
+    utimesSync(newCopy, newDate, newDate);
+    await viewer.getByLabel('Choose archive folder').setInputFiles(directory);
+    const options = viewer.getByRole('combobox', { name: 'Choose an archive' }).getByRole('option');
+    await expect(options).toHaveCount(3);
+    await expect(options.nth(1)).toContainText(/\/binder\.aeterna · File date .*2025/);
+    await expect(options.nth(2)).toContainText(/\/old-binder\.aeterna · File date .*2024/);
+    await viewer.getByRole('combobox', { name: 'Choose an archive' }).selectOption({ index: 1 });
     await viewer.getByLabel('Recovery key').fill(key);
     await viewer.getByRole('button', { name: 'Open collection' }).click();
     const recoveredDownload = viewer.waitForEvent('download');

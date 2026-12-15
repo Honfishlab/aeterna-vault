@@ -9,10 +9,20 @@
     * { box-sizing: border-box; }
     body { max-width: 56rem; padding: 2rem; margin: auto; color: #e8ddf5; background: #120b21; font: 1rem/1.55 system-ui, sans-serif; }
     h1, h2, h3 { color: #fff2a8; }
-    label, input, button { display: block; margin: .5rem 0; }
-    input, button { padding: .65rem; border-radius: .4rem; }
+    label, input, button, select { display: block; margin: .5rem 0; }
+    [hidden] { display: none; }
+    input, button, select { padding: .65rem; border-radius: .4rem; }
     input[type=password] { width: min(100%, 42rem); }
     button { background: #f5d77f; color: #120b21; border: 0; font-weight: bold; cursor: pointer; }
+    .archives { padding: 1rem 1.25rem; border: 1px solid #7353a0; border-radius: .75rem; margin: 1.5rem 0; background: #1b122e; }
+    .archives h2 { margin: 0; font-size: 1.25rem; }
+    .archives p { margin: .5rem 0; }
+    .archives select { width: 100%; background: #120b21; color: #fff2a8; border: 1px solid #9376b8; font: inherit; }
+    .archives details { margin-top: 1rem; }
+    .archives summary { cursor: pointer; color: #fff2a8; }
+    .file-pickers { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+    .file-pickers input { max-width: 100%; }
+    .secondary { background: transparent; color: #fff2a8; border: 1px solid #9376b8; }
     #status { overflow-wrap: anywhere; }
     article { border-bottom: 1px solid #7353a0; padding-bottom: .75rem; overflow-wrap: anywhere; }
     #story { white-space: pre-wrap; }
@@ -24,12 +34,30 @@
     <h1>Aeterna Family Recovery</h1>
     <p>Open your encrypted archive with its recovery key. Your browser reads both on this device, and recovery works offline.</p>
     <form novalidate>
-      <label for="archive">Aeterna archive (.aeterna)</label>
-      <input id="archive" type="file" accept=".aeterna" aria-describedby="archive-help" required>
-      <p id="archive-help">Click <strong>Choose File</strong>, then select the <strong>.aeterna</strong> file in Downloads. This is the file saved by <strong>Download encrypted archive</strong> in AI Archivist.</p>
+      <section class="archives" aria-labelledby="archives-heading">
+        <h2 id="archives-heading">Choose an archive</h2>
+        <p id="archive-list-help">Recent Aeterna downloads on this browser appear here. To list older archives, choose a folder such as Downloads.</p>
+        <select id="archive-list" aria-labelledby="archives-heading" aria-describedby="archive-list-help" disabled>
+          <option value="">Checking for recent archives…</option>
+        </select>
+        <button id="remove-archive" class="secondary" type="button" hidden>Remove browser copy</button>
+        <details id="file-options" open>
+          <summary>Open from your device</summary>
+          <div class="file-pickers" id="archive-help">
+            <div>
+              <label for="folder">Choose archive folder</label>
+              <input id="folder" type="file" webkitdirectory multiple>
+            </div>
+            <div>
+              <label for="archive">Aeterna archive (.aeterna)</label>
+              <input id="archive" type="file" accept=".aeterna">
+            </div>
+          </div>
+        </details>
+      </section>
       <label for="key">Recovery key</label>
       <input id="key" type="password" autocomplete="off" spellcheck="false" required>
-      <button>Open collection</button>
+      <button id="open" type="submit">Open collection</button>
     </form>
     <p id="status" role="status" aria-live="polite"></p>
     <h2 id="title"></h2>
@@ -45,22 +73,137 @@
     const heading = get('title');
     const story = get('story');
     const form = document.querySelector('form');
-    const open = form.querySelector('button');
+    const open = get('open');
     const archiveInput = get('archive');
+    const folderInput = get('folder');
+    const archiveList = get('archive-list');
+    const fileOptions = get('file-options');
+    const removeArchive = get('remove-archive');
     const keyInput = get('key');
-    archiveInput.addEventListener('change', () => {
+    const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+    let recent = [];
+    let folderItems = [];
+    let listed = new Map();
+    let directFile;
+
+    function renderArchives() {
+      const selected = archiveList.value;
+      listed = new Map([...recent, ...folderItems].sort((a, b) => b.date - a.date)
+        .map(item => [item.id, item]));
+      archiveList.replaceChildren(new Option(listed.size ? 'Select an archive' : 'No archives listed yet', ''));
+      for (const [id, item] of listed) {
+        const date = item.date ? dateFormat.format(item.date) : 'Date unavailable';
+        const label = item.path || item.name;
+        archiveList.add(new Option(`${label} · ${item.saved ? 'Created' : 'File date'} ${date}`, id));
+      }
+      archiveList.disabled = !listed.size;
+      archiveList.value = listed.has(selected) ? selected : '';
+      removeArchive.hidden = !listed.get(archiveList.value)?.saved;
+    }
+
+    async function recentArchives(action, id) {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('AeternaRecovery', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('archives', { keyPath: 'id' });
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        return await new Promise((resolve, reject) => {
+          const transaction = db.transaction('archives', action === 'delete' ? 'readwrite' : 'readonly');
+          const store = transaction.objectStore('archives');
+          const request = action === 'delete' ? store.delete(id) : store.getAll();
+          transaction.oncomplete = () => resolve(request.result);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    }
+
+    if (location.protocol === 'file:') {
+      get('archive-list-help').textContent = 'Choose the folder containing your downloaded archives to list them by date.';
+      renderArchives();
+    } else {
+      recentArchives('list').then(records => {
+        recent = records.map(record => ({
+          id: `saved:${record.id}`, key: record.id, name: record.name, date: record.createdAt,
+          blob: record.blob, saved: true,
+        }));
+        renderArchives();
+      }).catch(() => {
+        get('archive-list-help').textContent = 'Choose a folder on your device to list your archived files.';
+        renderArchives();
+      });
+    }
+
+    function showSelection(name) {
       archiveInput.removeAttribute('aria-invalid');
-      const archive = archiveInput.files[0];
-      status.textContent = archive ? `Selected ${archive.name}. Enter its recovery key and choose Open collection.` : '';
+      archiveList.removeAttribute('aria-invalid');
+      status.textContent = name ? `Selected ${name}. Enter its recovery key and choose Open collection.` : '';
+    }
+
+    archiveList.addEventListener('change', () => {
+      directFile = undefined;
+      archiveInput.value = '';
+      const selected = listed.get(archiveList.value);
+      removeArchive.hidden = !selected?.saved;
+      showSelection(selected?.name);
     });
+
+    folderInput.addEventListener('change', () => {
+      const selected = listed.get(archiveList.value);
+      folderItems = Array.from(folderInput.files).filter(file => /\.aeterna$/i.test(file.name)).map((file, index) => ({
+        id: `folder:${index}`, name: file.name, path: file.webkitRelativePath, date: file.lastModified, blob: file,
+      }));
+      if (!selected?.saved) {
+        archiveList.value = '';
+        directFile = undefined;
+        archiveInput.value = '';
+        showSelection();
+      }
+      renderArchives();
+      if (!folderItems.length) status.textContent = 'No .aeterna archives found in that folder. Choose another folder or a single archive.';
+      else if (!selected?.saved) archiveList.focus();
+    });
+
+    archiveInput.addEventListener('change', () => {
+      directFile = archiveInput.files[0];
+      archiveList.value = '';
+      removeArchive.hidden = true;
+      showSelection(directFile?.name);
+    });
+
+    removeArchive.addEventListener('click', async () => {
+      const selected = listed.get(archiveList.value);
+      if (!selected?.saved) return;
+      removeArchive.disabled = true;
+      try {
+        await recentArchives('delete', selected.key);
+        recent = recent.filter(item => item.id !== selected.id);
+        renderArchives();
+        status.textContent = 'Browser copy removed. You can still open a downloaded copy.';
+        if (archiveList.disabled) {
+          fileOptions.open = true;
+          archiveInput.focus();
+        } else archiveList.focus();
+      } catch {
+        status.textContent = 'Could not remove the browser copy. Try again.';
+      } finally {
+        removeArchive.disabled = false;
+      }
+    });
+
     keyInput.addEventListener('input', () => keyInput.removeAttribute('aria-invalid'));
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      const archive = archiveInput.files[0];
+      const archive = listed.get(archiveList.value)?.blob || directFile;
       if (!archive) {
         status.textContent = 'Choose your encrypted .aeterna archive before opening the collection.';
-        archiveInput.setAttribute('aria-invalid', 'true');
-        archiveInput.focus();
+        const control = archiveList.disabled ? archiveInput : archiveList;
+        control.setAttribute('aria-invalid', 'true');
+        if (control === archiveInput) fileOptions.open = true;
+        control.focus();
         return;
       }
       const secret = keyInput.value.trim().toLowerCase();

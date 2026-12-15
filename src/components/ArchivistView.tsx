@@ -4,6 +4,7 @@ import { ArchiveProgress } from './ArchiveProgress';
 import { PrivateBinders } from './PrivateBinders';
 import { PhotoReview } from './PhotoReview';
 import { prepareReviewItem, type ReviewItem } from '../lib/photoCaptions';
+import { rememberRecoveryArchive } from '../lib/recoveryArchives';
 import type { MemoryItem } from '../types';
 import { Archive, BookOpen, Download, KeyRound, Sparkles, Upload } from 'lucide-react';
 import { ARCHIVIST_ACCEPT, MAX_COLLECTION_BYTES, MAX_COLLECTION_ITEMS, allowedArchiveFile, downloadBlob, fileHash, makeRecoveryPackage, makeStorybook, newRecoveryKey, queueRecoveryPackage, sortCollection, splitPhotoCollection, type ArchiveItem } from '../lib/archivist';
@@ -191,8 +192,12 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
       const blob = downloaded ?? await makeRecoveryPackage(selected, name, story, recoveryKey, count => setMessage(`Encrypting ${count} of ${selected.length} files…`));
       setDownloaded(blob);
       if (binder && !downloaded) setDeliverySeconds(Math.round((performance.now() - intakeStarted) / 1000));
-      downloadBlob(`${archiveName(name)}.aeterna`, blob);
-      setMessage('Archive prepared. Save the viewer and test recovery on another device.');
+      const filename = `${archiveName(name)}.aeterna`;
+      const listed = await rememberRecoveryArchive(filename, blob).then(() => true, () => false);
+      downloadBlob(filename, blob);
+      setMessage(listed
+        ? 'Archive ready. You can also select it in the recovery viewer on this browser.'
+        : 'Archive ready. Use the downloaded file to open it in the recovery viewer.');
     });
   }
 
@@ -338,7 +343,7 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
         <a className={secondary} href="/aeterna-recovery.html" target="_blank" rel="noopener noreferrer"><BookOpen size={18} aria-hidden="true" />Open recovery viewer</a>
         <a className={secondary} href="/aeterna-recovery.html" download><Download size={18} aria-hidden="true" />Download offline viewer</a>
       </div>
-      <p className="text-sm text-[#D8CCE8]">In the viewer, choose <strong className="break-all">{archiveName(name)}.aeterna</strong> from Downloads and enter this key. To recover offline on another device, save the offline viewer and open <strong>aeterna-recovery.html</strong> there in a browser.</p>
+      <p className="text-sm text-[#D8CCE8]">Select <strong className="break-all">{archiveName(name)}.aeterna</strong> in the recovery viewer, or choose it from Downloads. For another device, bring the downloaded archive and offline viewer and open <strong>aeterna-recovery.html</strong> in a browser.</p>
       <div className="flex flex-wrap gap-3">{binder
         ? <button className={secondary} onClick={() => downloadBlob(`${archiveName(name)}-emergency-binder.html`, makeFamilyBinder(selected, name, story))}>Download printable binder</button>
         : <button className={secondary} onClick={exportReport}>Download private inventory</button>}</div>
