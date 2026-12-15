@@ -10,10 +10,14 @@ test('review a collection, exclude duplicates and recover the original in the st
   await page.getByLabel('Collection type').selectOption('Family photos and videos');
   await page.getByLabel('Collection name').fill('Birthday archive');
   const original = Buffer.from('An original family note.');
-  await page.getByLabel('Choose archive files').setInputFiles([
+  await expect(page.getByText('Step 1 of 3 · Add files', { exact: true })).toBeVisible();
+  const picker = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Choose files', exact: true }).click();
+  await (await picker).setFiles([
     { name: 'birthday-20250803.txt', mimeType: 'text/plain', buffer: original },
     { name: 'duplicate.txt', mimeType: 'text/plain', buffer: original }
   ]);
+  await expect(page.getByText('Step 2 of 3 · Review files', { exact: true })).toBeVisible();
   await expect(page.getByText('1 exact duplicates detected', { exact: false })).toBeVisible();
   await expect(page.getByLabel('Group for birthday-20250803.txt')).toHaveValue('2025-08');
   await page.getByRole('button', { name: 'Approve collection' }).click();

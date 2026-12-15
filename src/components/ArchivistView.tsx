@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { ArchivistOrders } from './ArchivistOrders';
 import { ArchiveProgress } from './ArchiveProgress';
 import { PrivateBinders } from './PrivateBinders';
@@ -17,6 +17,8 @@ function archiveName(title: string) {
 }
 
 export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: boolean; onSignIn: () => void; memories: MemoryItem[] }) {
+  const filesInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const [project, setProject] = useState(projects[0]);
   const [title, setTitle] = useState('');
   const [story, setStory] = useState('');
@@ -199,16 +201,21 @@ export function ArchivistView({ signedIn, onSignIn, memories }: { signedIn: bool
         <p className="text-base text-[#E8DDF5]">Gather your family’s records and take home a printable emergency binder and an encrypted archive you can recover offline.</p>
       </div>
     </section>
-    <ol aria-label="Archive progress" className="grid grid-cols-3 gap-2 text-center text-sm">
-      {(['intake', 'review', 'delivery'] as const).map((step, i) => <li key={step} aria-current={phase === step ? 'step' : undefined} className={`rounded-full border border-[#DFB260]/30 p-2 ${phase === step ? 'bg-[#F5D77F] font-bold text-[#120B21]' : 'text-[#D8CCE8]'}`}>{['Upload', 'Review', binder ? 'Receive your binder' : 'Receive your archive'][i]}</li>)}
-    </ol>
+    <p aria-live="polite" className="pl-1 text-sm font-semibold text-[#FFF2A8] drop-shadow-md">
+      {phase === 'intake' ? 'Step 1 of 3 · Add files' : phase === 'review' ? 'Step 2 of 3 · Review files' : `Step 3 of 3 · ${binder ? 'Receive your binder' : 'Receive your archive'}`}
+    </p>
     {phase === 'intake' && <section className="cosmic-card-gold space-y-5 rounded-3xl p-6">
       <h2 className="text-2xl font-bold text-[#FFF2A8]">What are you preserving?</h2>
       <label className="block space-y-2">Collection type<select className={field} value={project} disabled={busy} onChange={event => setProject(event.target.value)}>{projects.map(value => <option key={value}>{value}</option>)}</select></label>
       <label className="block space-y-2">Collection name <span className="text-[#C8B1E4]">(optional)</span><input className={field} value={title} onChange={event => setTitle(event.target.value)} maxLength={120} placeholder={binder ? 'Our household records' : 'Our family stories'} /></label>
       <div className="space-y-3 rounded-2xl border border-dashed border-[#DFB260]/40 p-4" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void intake(Array.from(event.dataTransfer.files)); }}>
         <p className="text-sm text-[#D8CCE8]">{binder ? 'Drop PDFs, document photos, or text files here. Filing suggestions are prepared on this device.' : 'Drop photos, videos, recordings, PDFs or text files here.'} Up to 500 files and 500 MB.</p>
-        <div className="flex flex-wrap gap-3"><label className={`relative cursor-pointer ${primary}`}><Upload size={18} />Choose files<input aria-label="Choose archive files" className="absolute inset-0 cursor-pointer opacity-0" type="file" multiple accept={binder ? BINDER_ACCEPT : ARCHIVIST_ACCEPT} disabled={busy} onChange={chooseFiles} /></label><label className={`relative cursor-pointer ${secondary}`}>Choose a folder<input ref={input => { input?.setAttribute('webkitdirectory', ''); }} aria-label="Choose an archive folder" className="absolute inset-0 cursor-pointer opacity-0" type="file" disabled={busy} onChange={chooseFiles} /></label></div>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className={primary} disabled={busy} onClick={() => filesInput.current?.click()}><Upload size={18} aria-hidden="true" />Choose files</button>
+          <button type="button" className={secondary} disabled={busy} onClick={() => folderInput.current?.click()}>Choose a folder</button>
+          <input ref={filesInput} aria-label="Choose archive files" type="file" multiple accept={binder ? BINDER_ACCEPT : ARCHIVIST_ACCEPT} hidden disabled={busy} onChange={chooseFiles} />
+          <input ref={input => { folderInput.current = input; input?.setAttribute('webkitdirectory', ''); }} aria-label="Choose an archive folder" type="file" hidden disabled={busy} onChange={chooseFiles} />
+        </div>
       </div>
       {!binder && signedIn && albums.length > 0 && <div className="flex flex-wrap items-end gap-3"><label className="grid flex-1 gap-2 text-sm">Or use a vault album<select className={field} value={selectedAlbum} disabled={busy} onChange={event => setSelectedAlbum(event.target.value)}><option value="">Choose an album</option>{albums.map(album => <option key={album}>{album}</option>)}</select></label><button className={secondary} disabled={busy || !selectedAlbum} onClick={useVaultAlbum}>Review stored originals</button></div>}
     </section>}
