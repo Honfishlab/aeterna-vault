@@ -28,6 +28,7 @@ const primaryItems: { id: ViewMode; label: string; icon: React.ComponentType<{ c
 ];
 
 const moreItems: { id: ViewMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'archivist', label: 'AI Archivist', icon: Archive },
   { id: 'memorials', label: 'Memorials', icon: Images },
   { id: 'locker', label: 'Important Documents', icon: Lock },
   { id: 'imports', label: 'Activity & Archive Status', icon: Archive },

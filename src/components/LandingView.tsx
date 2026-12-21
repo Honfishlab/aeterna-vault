@@ -304,20 +304,20 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </p>
 
           <h1 className="font-serif font-bold text-4xl sm:text-6xl md:text-7xl leading-[0.95] text-transparent bg-clip-text bg-gradient-to-r from-[#FFF8D0] via-[#F5D77F] to-[#B88E4C] drop-shadow-[0_4px_20px_rgba(0,0,0,0.8)]">
-            Keep the moments your family should never lose.
+            Give your family a finished archive.
           </h1>
 
           <p className="lede text-base sm:text-xl text-[#C8B1E4]/90 font-sans leading-relaxed max-w-xl">
-            Save photos, videos, letters, and the stories behind them. Organize everything privately, invite trusted family, and choose what to preserve permanently.
+            Bring the photos, recordings, and stories you want to preserve. Aeterna helps organize them and prepares an encrypted recovery kit your family can keep.
           </p>
 
           <div className="flex flex-wrap items-center gap-4 pt-2">
             <button
-              onClick={() => onOpenAuth('signup')}
+              onClick={() => onSelectView('archivist')}
               disabled={!interactive}
               className="min-h-12 rounded-xl bg-[#F5D77F] px-6 text-sm font-bold text-[#120B21] shadow-xl hover:bg-[#FFF2A8]"
             >
-              <span>Create your vault</span>
+              <span>Start your family archive</span>
             </button>
 
             <button

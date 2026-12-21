@@ -42,7 +42,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onSelectView,onOpe
     {done:heirs.length>0,label:'Invite a trusted family member',action:()=>onSelectView('inheritance')},
     {done:vaultHealth.recovery,label:'Save a recovery method',action:()=>onSelectView('immortal')},
     {done:vaultHealth.confirmed>0,label:'Create a permanent copy',action:()=>onSelectView('immortal')},
-    {done:vaultHealth.publicCount>0,label:'Review optional public sharing',action:()=>onSelectView('immortal')},
   ];
   const completedSteps=setupSteps.filter(step=>step.done).length;
   return <div id="dashboard-view" className="space-y-8 pb-28 text-[#E8DDF5] md:pb-16">
@@ -50,6 +49,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onSelectView,onOpe
 
     <section className="rounded-3xl border border-[#DFB260]/40 bg-[#160D27]/95 p-6 shadow-2xl sm:p-8" aria-labelledby="welcome-title">
       <p className="mb-2 text-sm font-semibold text-[#F5D77F]">Your family vault</p>
+      <button className="mb-3 rounded-xl border border-[#DFB260]/50 px-4 py-2 font-semibold text-[#FFF2A8]" onClick={() => onSelectView('archivist')}><Sparkles className="mr-2 inline h-4 w-4" />Start an archive with AI Archivist</button>
       <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
         <div><h1 id="welcome-title" className="text-3xl font-bold text-[#FFF2A8] sm:text-4xl">Welcome back, {firstName}</h1><p className="mt-3 max-w-2xl text-base leading-7 text-[#D8CCE8]">Add a memory, continue a letter, or review anything that needs your attention. Permanent archive status is shown only when it can be verified.</p></div>
         <div className="flex flex-wrap gap-3"><button id="btn-dashboard-new-entry" onClick={onOpenUpload} className="flex min-h-12 items-center gap-2 rounded-xl bg-[#F5D77F] px-5 font-bold text-[#120B21] hover:bg-[#FFF2A8]"><Plus className="h-5 w-5"/>Add a memory</button>{onOpenVideoRecorder&&<button id="btn-dashboard-record-video" onClick={onOpenVideoRecorder} className="flex min-h-12 items-center gap-2 rounded-xl border border-[#DFB260]/50 bg-[#28134D] px-5 font-semibold text-white"><Video className="h-5 w-5"/>Record a story</button>}</div>

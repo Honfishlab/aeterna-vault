@@ -136,8 +136,9 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
 
   const recover = async () => {
     if (!selected || !verified) return;
-    const passphrase = window.prompt("Enter the archival passphrase. It remains in this browser only:");
-    if (!passphrase) return;
+    const privatePackage = selected.encryptionMetadata?.format === 'aeterna-package-v1';
+    const passphrase = privatePackage ? '' : window.prompt("Enter the archival passphrase. It remains in this browser only:");
+    if (passphrase === null || (!privatePackage && !passphrase)) return;
     setRecovering(true);
     setError("");
     try {
@@ -147,7 +148,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
       anchor.href = url;
       anchor.download = selected.name;
       anchor.click();
-      recordSecurityActivity("Permanent file recovered",`${selected.name} was verified, decrypted, and downloaded.`);
+      recordSecurityActivity("Permanent file recovered", privatePackage ? "The encrypted package was verified and downloaded. Open it with the offline viewer." : `${selected.name} was verified, decrypted, and downloaded.`);
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The archive could not be recovered.");
@@ -169,7 +170,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
 
   const allFilesViewer = useMemo(() => viewers.find(viewer => !viewer.albumName && viewer.status === "confirmed"), [viewers]);
   const pendingAllFilesViewer = useMemo(() => viewers.find(viewer => !viewer.albumName && viewer.status === "submitted"), [viewers]);
-  const confirmedArchiveCount = jobs.filter(job=>job.status==="confirmed").length;
+  const confirmedArchiveCount = jobs.filter(job=>job.status==="confirmed" && job.encryptionMetadata?.format !== 'aeterna-package-v1').length;
   const allFilesViewerOutdated = Boolean(allFilesViewer && (allFilesViewer.itemCount < confirmedArchiveCount || Number(allFilesViewer.schemaVersion || 1) < 3));
 
   const downloadImmortalAccessKit = () => {
@@ -405,7 +406,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
 
           <div className="mt-5 grid gap-3 sm:grid-cols-3">
             <a href={verified ? `https://arweave.net/${selected.transactionId}` : undefined} target="_blank" rel="noreferrer" aria-disabled={!verified} className={`gold-beveled-btn flex items-center justify-center gap-2 px-3 py-3 text-xs ${verified ? "" : "pointer-events-none opacity-30"}`}><ExternalLink className="h-4 w-4"/>Open gateway</a>
-            <button onClick={recover} disabled={!verified || recovering} className="gold-filled-btn flex items-center justify-center gap-2 px-3 py-3 text-xs disabled:opacity-30">{recovering ? <Loader2 className="h-4 w-4 animate-spin"/> : <Download className="h-4 w-4"/>}Verify, decrypt and download</button>
+            <button onClick={recover} disabled={!verified || recovering} className="gold-filled-btn flex items-center justify-center gap-2 px-3 py-3 text-xs disabled:opacity-30">{recovering ? <Loader2 className="h-4 w-4 animate-spin"/> : <Download className="h-4 w-4"/>}{selected.encryptionMetadata?.format === 'aeterna-package-v1' ? 'Download verified encrypted package' : 'Verify, decrypt and download'}</button>
             <button onClick={downloadManifest} disabled={!verified} className="gold-beveled-btn flex items-center justify-center gap-2 px-3 py-3 text-xs disabled:opacity-30"><FileCheck className="h-4 w-4"/>Download proof manifest</button>
           </div>
         </main>}

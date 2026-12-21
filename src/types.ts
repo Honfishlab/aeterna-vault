@@ -1,4 +1,5 @@
 export type ViewMode = 
+  | 'archivist'
   | 'dashboard' 
   | 'landing' 
   | 'pricing' 

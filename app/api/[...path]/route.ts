@@ -7,10 +7,13 @@ import { acknowledgeImportJobs, cancelImportJob, jobStatus, queueDriveJobs, retr
 import { queueMediaProcessing, startMediaWorker } from "../../../server/mediaProcessing";
 import { accountPost } from "../../../server/accountRoutes";
 import { notifyUser } from "../../../server/notifications";
-import { arweaveConfigured, arweavePrice, arweaveTransactionStatus, arweaveWalletInfo, sha256Hex, uploadArweaveCollectionPage, verifyArweavePayload } from "../../../server/arweaveStorage";
+import { archiveGatewayLinks, arweaveConfigured, arweavePrice, arweaveTransactionStatus, arweaveWalletInfo, sha256Hex, uploadArweaveCollectionPage, verifyArweavePayload } from "../../../server/arweaveStorage";
+import { BINDER_MIME, PRIVATE_BINDER_NAME } from "../../../src/lib/familyBinder";
 import { buildArweaveCollectionHtml } from "../../../server/arweaveCollection";
 import { startArweaveWorker } from "../../../server/arweaveWorker";
 import { rateLimit } from "../../../server/security";
+import { archivistOrders } from "../../../server/archivistOrders";
+import { captionRequest, parseCaptions, readCaptionPreviews } from "../../../server/archivistCaptions";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -83,6 +86,8 @@ async function walletAddress(jwk: Record<string, any>) {
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
+class GeminiRateLimitError extends Error {}
+
 function gemini() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
@@ -100,7 +105,9 @@ function gemini() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          signal: input.signal,
         });
+        if (response.status === 429) throw new GeminiRateLimitError();
         if (!response.ok) throw new Error(`Gemini API returned ${response.status}`);
         const data: any = await response.json();
         const text = data.candidates?.[0]?.content?.parts?.map((part: any) => part.text || '').join('') || '';
@@ -122,6 +129,20 @@ async function requestBody(request: Request) {
 
 export async function GET(request: Request) {
   const route = routeName(request);
+  if (route === 'archivist/orders') return archivistOrders(request);
+
+  if (route === 'archivist/binders') {
+    const user = await authenticatedUser(request);
+    if (!user) return json({ error: 'Authentication required.' }, 401);
+    try {
+      const binders = await query(`SELECT id, size_bytes AS "sizeBytes", completed_at AS "savedAt"
+        FROM media_objects WHERE user_id=$1 AND content_type=$2 AND status='ready' AND deleted_at IS NULL
+        ORDER BY completed_at DESC LIMIT 100`, [user.id, BINDER_MIME]);
+      return json({ binders });
+    } catch {
+      return json({ error: 'Private binders could not be loaded.' }, 503);
+    }
+  }
 
   if (route === "audit/files") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -190,7 +211,9 @@ export async function GET(request: Request) {
   if (route === "arweave/archive/price") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const bytes=Math.max(1,Math.min(2*1024*1024*1024,Number(new URL(request.url).searchParams.get("bytes")||1)));
-    try{return json({configured:arweaveConfigured(),...(await arweavePrice(bytes))});}catch(error:any){return json({configured:false,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
+    const configured = arweaveConfigured();
+    const publicationAvailable = configured && !process.env.ARWEAVE_WORKER_JOB_ID?.trim();
+    try{return json({configured,publicationAvailable,...(await arweavePrice(bytes))});}catch(error:any){return json({configured,publicationAvailable,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
   }
   if (route.startsWith("arweave/archive/verify/")) {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -201,9 +224,11 @@ export async function GET(request: Request) {
   if (route.startsWith("arweave/archive/receipt/")) {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const id=route.replace("arweave/archive/receipt/","");
-    const rows=await query<any>("SELECT id,media_object_id AS \"mediaId\",original_name AS name,original_content_type AS \"contentType\",encrypted_size_bytes AS \"encryptedBytes\",payload_sha256 AS \"payloadHash\",encryption_algorithm AS encryption,status,transaction_id AS \"transactionId\",block_height AS \"blockHeight\",confirmations,created_at AS \"createdAt\",submitted_at AS \"submittedAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2",[id,user.id]);
+    const rows=await query<any>("SELECT id,media_object_id AS \"mediaId\",original_name AS name,original_content_type AS \"contentType\",encrypted_size_bytes AS \"encryptedBytes\",payload_sha256 AS \"payloadHash\",encryption_algorithm AS encryption,status,transaction_id AS \"transactionId\",block_height AS \"blockHeight\",confirmations,error_message AS error,created_at AS \"createdAt\",submitted_at AS \"submittedAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2",[id,user.id]);
     if(!rows[0])return json({error:"Archive receipt not found."},404);
-    const receipt={schema:"aeterna-archive-receipt/v1",...rows[0],gatewayUrl:rows[0].transactionId?"https://arweave.net/"+rows[0].transactionId:null,generatedAt:new Date().toISOString()};
+    const links = rows[0].transactionId ? archiveGatewayLinks(rows[0].transactionId) : { gatewayUrl: null, fallbackGatewayUrl: null };
+    const receipt={schema:"aeterna-archive-receipt/v1",...rows[0],...links,generatedAt:new Date().toISOString()};
+    if (new URL(request.url).searchParams.get('format') === 'json') return json(receipt);
     return new Response(JSON.stringify(receipt,null,2),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":`attachment; filename="aeterna-archive-${id}.json"`,"Cache-Control":"no-store"}});
   }
 
@@ -396,13 +421,19 @@ export async function GET(request: Request) {
       const user = await authenticatedUser(request);
       if (!user) return json({ error: "Authentication required." }, 401);
       const mediaId = route.split("/")[1];
-      const quality = new URL(request.url).searchParams.get("quality") === "mobile" ? "mobile" : "standard";
-      const rows = await query<{ object_key: string; content_type: string; original_name: string }>("SELECT COALESCE(CASE WHEN $4=$$mobile$$ THEN playback_variants->>$$mobile$$ END,playback_object_key,object_key) AS object_key,CASE WHEN playback_object_key IS NOT NULL THEN $$video/mp4$$ ELSE content_type END AS content_type,original_name FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 AND deleted_at IS NULL LIMIT 1", [mediaId, user.id, "ready", quality]);
+      const quality = new URL(request.url).searchParams.get("quality");
+      const rows = await query<{ object_key: string; content_type: string; original_name: string }>("SELECT CASE WHEN $4=$$original$$ THEN object_key ELSE COALESCE(CASE WHEN $4=$$mobile$$ THEN playback_variants->>$$mobile$$ END,playback_object_key,object_key) END AS object_key,CASE WHEN $4 IS DISTINCT FROM $$original$$ AND playback_object_key IS NOT NULL THEN $$video/mp4$$ ELSE content_type END AS content_type,original_name FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 AND deleted_at IS NULL LIMIT 1", [mediaId, user.id, "ready", quality]);
       if (!rows[0]) return json({ error: "Media object not found." }, 404);
       const { client, GetObjectCommand } = await r2Modules();
       const object = await client.send(new GetObjectCommand({ Bucket: r2Bucket(), Key: rows[0].object_key, Range: request.headers.get("range") || undefined }));
       const responseBody = object.Body?.transformToWebStream ? object.Body.transformToWebStream() : object.Body;
       const headers = new Headers({ "Content-Type": object.ContentType || rows[0].content_type, "Cache-Control": "private, max-age=300", "Accept-Ranges": "bytes", "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(rows[0].original_name) });
+      if (rows[0].content_type === BINDER_MIME) {
+        headers.set('Content-Type', 'application/octet-stream');
+        headers.set('Cache-Control', 'private, no-store');
+        headers.set('Content-Disposition', `attachment; filename="${PRIVATE_BINDER_NAME}"`);
+        headers.set('X-Content-Type-Options', 'nosniff');
+      }
       if (object.ContentLength != null) headers.set("Content-Length", String(object.ContentLength));
       if (object.ContentRange) headers.set("Content-Range", object.ContentRange);
       if (object.ETag) headers.set("ETag", object.ETag);
@@ -451,11 +482,45 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const route = routeName(request);
+  if (route === 'ai/archivist-captions') {
+    if (!request.headers.get('origin') || !sameOrigin(request)) return json({ error: 'Cross-site request rejected.' }, 403);
+    let previews: string[];
+    try {
+      previews = await readCaptionPreviews(request);
+    } catch (error) {
+      if (error instanceof RangeError) return json({ error: 'Use JPEG previews up to 512 KB each.' }, 413);
+      return json({ error: 'Send one to six JPEG previews.' }, 400);
+    }
+
+    const ai = gemini();
+    if (!ai) return json({ error: 'AI captions are unavailable.' }, 503);
+    try {
+      if (!(await rateLimit(request, 'archivist-captions', 90, 15))) {
+        return json({ error: 'Caption limit reached. Try again in 15 minutes.' }, 429);
+      }
+      const response = await ai.models.generateContent({
+        model: modelName(),
+        ...captionRequest(previews),
+        signal: AbortSignal.timeout(35_000),
+      });
+      const captions = parseCaptions(response.text, previews.length);
+      return json({ captions });
+    } catch (error) {
+      if (error instanceof GeminiRateLimitError) return json({ error: 'AI captions are busy. Try again later.' }, 429);
+      return json({ error: 'AI captions are temporarily unavailable. Try again later.' }, 503);
+    }
+  }
+
   let body: any;
   try {
     body = await requestBody(request);
   } catch (error: any) {
     return json({ error: error?.message === 'REQUEST_TOO_LARGE' ? 'Request exceeds the 16 MB service limit.' : 'Invalid JSON request.' }, error?.message === 'REQUEST_TOO_LARGE' ? 413 : 400);
+  }
+
+  if (route === 'archivist/orders') {
+    if (!sameOrigin(request)) return json({ error: 'Cross-site request rejected.' }, 403);
+    return archivistOrders(request, body && typeof body === 'object' ? body : {});
   }
 
   if (["arweave/passphrases/save", "arweave/passphrases/delete", "arweave/passphrases/retrieved", "arweave/collection/publish", "arweave/archive/presign", "arweave/archive/complete", "arweave/archive/link", "arweave/archive/retry", "notifications/read", "notifications/clear", "auth/register", "auth/login", "auth/logout", "auth/request-reset", "auth/reset-password", "auth/request-verification", "auth/verify-email", "account/profile", "account/password", "account/session/revoke", "account/delete", "vault/sync", "media/presign", "media/complete", "media/trash", "media/restore", "media/trash-album", "media/restore-album", "media/purge-album", "media/thumbnail/select", "integrations/google/import", "integrations/google/disconnect", "import-jobs/queue-drive", "integrations/google-photos/session", "integrations/google-photos/queue", "import-jobs/cancel", "import-jobs/retry", "import-jobs/session-action", "import-jobs/acknowledge"].includes(route) && !sameOrigin(request)) return json({ error: "Cross-site request rejected." }, 403);
@@ -497,7 +562,7 @@ export async function POST(request: Request) {
     const albumByMediaId=new Map<string,string>();
     for(const memory of memories){if(memory?.mediaId&&memory?.albumName&&!albumByMediaId.has(String(memory.mediaId)))albumByMediaId.set(String(memory.mediaId),String(memory.albumName));}
     if(allFiles){
-      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
+      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL AND (encryption_metadata->>'format') IS DISTINCT FROM 'aeterna-package-v1' ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
       if(!archives.length)return json({error:"No confirmed Arweave archives are available."},409);
     }else{
       const mediaIds=[...new Set<string>(memories.filter((item:any)=>String(item?.albumName||"").toLowerCase()===albumName!.toLowerCase()&&item?.mediaId).map((item:any)=>String(item.mediaId)))];
@@ -542,7 +607,7 @@ export async function POST(request: Request) {
     return rows[0]?json({success:true,jobId,mediaId}):json({error:"Archive handoff or media item was not found."},404);
   }
   if (route === "arweave/archive/retry") {
-    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401); const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ RETURNING id",[String(body.jobId||""),user.id]); return rows[0]?json({success:true}):json({error:"Failed archive not found."},404);
+    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401); const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,worker_lease_id=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ AND error_message IS DISTINCT FROM 'LEGACY_ARCHIVE_RECONCILIATION_REQUIRED' RETURNING id",[String(body.jobId||""),user.id]); return rows[0]?json({success:true}):json({error:"This archive cannot be retried. If a previous submission was interrupted, contact support."},409);
   }
 
   if (route === "notifications/read" || route === "notifications/clear") {
@@ -698,11 +763,12 @@ export async function POST(request: Request) {
     try {
       const user = await authenticatedUser(request);
       if (!user) return json({ error: "Authentication required." }, 401);
-      const name = String(body.name || "").slice(0, 255);
-      const albumName = String(body.albumName || "").trim().slice(0, 200) || null;
       const contentType = String(body.contentType || "").toLowerCase();
+      const isBinder = contentType === BINDER_MIME;
+      const name = isBinder ? PRIVATE_BINDER_NAME : String(body.name || "").slice(0, 255);
+      const albumName = isBinder ? null : String(body.albumName || "").trim().slice(0, 200) || null;
       const size = Number(body.size || 0);
-      if (!name || !mediaTypeAllowed(contentType) || !Number.isSafeInteger(size) || size < 1 || size > 100 * 1024 * 1024) return json({ error: "Unsupported media type or file size. Maximum size is 100 MB." }, 400);
+      if (!name || !(isBinder || mediaTypeAllowed(contentType)) || !Number.isSafeInteger(size) || size < 1 || size > 100 * 1024 * 1024) return json({ error: "Unsupported media type or file size. Maximum size is 100 MB." }, 400);
       const quota = await query<any>("SELECT u.storage_quota_bytes AS quota,COALESCE(SUM(m.size_bytes) FILTER (WHERE m.deleted_at IS NULL),0)::bigint AS used FROM users u LEFT JOIN media_objects m ON m.user_id=u.id WHERE u.id=$1 GROUP BY u.storage_quota_bytes", [user.id]);
       if (Number(quota[0]?.used || 0) + size > Number(quota[0]?.quota || 5368709120)) return json({ error: "This upload would exceed your storage plan. Remove media or upgrade your storage allowance.", code: "STORAGE_QUOTA_EXCEEDED", usedBytes: Number(quota[0]?.used || 0), quotaBytes: Number(quota[0]?.quota || 5368709120) }, 413);
       if (Number(quota[0]?.used || 0) + size >= Number(quota[0]?.quota || 5368709120) * 0.8) {
@@ -724,8 +790,9 @@ export async function POST(request: Request) {
       const user = await authenticatedUser(request);
       if (!user) return json({ error: "Authentication required." }, 401);
       const mediaId = String(body.mediaId || "");
-      const rows = await query<{ object_key: string; size_bytes: number; content_type: string }>("SELECT object_key,size_bytes,content_type FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 LIMIT 1", [mediaId, user.id, "pending"]);
+      const rows = await query<{ object_key: string; size_bytes: number; content_type: string; status: string }>("SELECT object_key,size_bytes,content_type,status FROM media_objects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL AND (status='pending' OR (status='ready' AND content_type=$3)) LIMIT 1", [mediaId, user.id, BINDER_MIME]);
       if (!rows[0]) return json({ error: "Pending media upload not found." }, 404);
+      if (rows[0].status === 'ready') return json({ success: true, mediaId, mediaUrl: `/api/media/${mediaId}` });
       const { client, HeadObjectCommand } = await r2Modules();
       const object = await client.send(new HeadObjectCommand({ Bucket: r2Bucket(), Key: rows[0].object_key }));
       if (Number(object.ContentLength || 0) !== Number(rows[0].size_bytes)) return json({ error: "Uploaded file size did not match authorization." }, 409);
