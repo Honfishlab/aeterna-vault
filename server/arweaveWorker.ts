@@ -18,7 +18,6 @@ interface ArchiveJob {
 }
 
 let busy = false;
-const stagingInterruption = 'ARWEAVE_STAGING_INTERRUPTED_AFTER_ACCEPTANCE';
 
 export function startArweaveWorker() {
   if (busy) return { accepted: false, busy: true };
@@ -78,18 +77,11 @@ export async function processNextArweaveJob(readArchive = readR2Archive) {
       if (!checkpoint.length) return { id: job.id, status: 'lease_lost' };
     }
     await submitSignedArchive(signed, data);
-    // One-shot staging rehearsal. Fail after gateway acceptance and before the
-    // submission receipt is committed, then let the normal retry resume.
-    if (job.attempts === 1 && process.env.RENDER_SERVICE_ID === 'srv-dcfot6g473hc73dbr1fg'
-      && pinnedJob === job.id && process.env.ARWEAVE_STAGING_INTERRUPT_JOB_ID === job.id) {
-      console.info('Arweave staging interruption', { jobId: job.id, transactionId: signed.id });
-      throw new Error(`${stagingInterruption}:${signed.id}`);
-    }
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     const terminal = ['ARCHIVE_HASH_MISMATCH', 'ARWEAVE_FEE_LIMIT_NOT_CONFIGURED', 'ARWEAVE_FEE_LIMIT_EXCEEDED', 'ARWEAVE_CHECKPOINT_INVALID', 'ARWEAVE_RETRY_LIMIT_REACHED'].includes(code);
     const retry = !terminal && job.attempts < 3;
-    const message = terminal || code.startsWith(`${stagingInterruption}:`) ? code : 'ARWEAVE_UPLOAD_FAILED';
+    const message = terminal ? code : 'ARWEAVE_UPLOAD_FAILED';
     const updated = await query(`UPDATE arweave_storage_jobs SET status=$1,error_message=$2,worker_lease_id=NULL,
       next_attempt_at=now()+($3*interval '1 second'),updated_at=now() WHERE id=$4 AND worker_lease_id=$5 RETURNING id`,
     [retry ? 'queued' : 'failed', message, Math.min(600, 30 * 2 ** job.attempts), job.id, lease]);
