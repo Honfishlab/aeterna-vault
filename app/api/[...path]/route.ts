@@ -7,7 +7,7 @@ import { acknowledgeImportJobs, cancelImportJob, jobStatus, queueDriveJobs, retr
 import { queueMediaProcessing, startMediaWorker } from "../../../server/mediaProcessing";
 import { accountPost } from "../../../server/accountRoutes";
 import { notifyUser } from "../../../server/notifications";
-import { arweaveConfigured, arweavePrice, arweaveTransactionStatus, arweaveWalletInfo, sha256Hex, uploadArweaveCollectionPage, verifyArweavePayload } from "../../../server/arweaveStorage";
+import { arweaveArchiveConfigured, arweaveConfigured, arweavePrice, arweaveTransactionStatus, arweaveWalletInfo, sha256Hex, uploadArweaveCollectionPage, verifyArweavePayload } from "../../../server/arweaveStorage";
 import { buildArweaveCollectionHtml } from "../../../server/arweaveCollection";
 import { startArweaveWorker } from "../../../server/arweaveWorker";
 import { rateLimit } from "../../../server/security";
@@ -139,7 +139,7 @@ export async function GET(request: Request) {
   if (route === "arweave/archive/jobs") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const jobs=await query("SELECT id,media_object_id AS \"mediaId\",original_name AS \"name\",album_name AS \"albumName\",encrypted_size_bytes AS \"sizeBytes\",payload_sha256 AS \"payloadHash\",encryption_metadata AS \"encryptionMetadata\",original_content_type AS \"contentType\",status,transaction_id AS \"transactionId\",reward_winston AS \"rewardWinston\",block_height AS \"blockHeight\",confirmations,error_message AS error,created_at AS \"createdAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE user_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]);
-    return json({configured:arweaveConfigured(),jobs});
+    return json({configured:arweaveArchiveConfigured(),jobs});
   }
   if (route === "arweave/albums") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -160,7 +160,7 @@ export async function GET(request: Request) {
       if(!groups.has(name))groups.set(name,[]); groups.get(name)!.push(item);
     }
     const albums=[...groups.entries()].map(([albumName,items])=>({albumName,itemCount:items.length,totalBytes:items.reduce((sum,item)=>sum+item.sizeBytes,0),confirmedCount:items.filter(item=>item.archiveStatus==="confirmed").length,pendingCount:items.filter(item=>["staging","queued","uploading","submitted"].includes(item.archiveStatus)).length,failedCount:items.filter(item=>item.archiveStatus==="failed").length,eligibleCount:items.filter(item=>item.archiveStatus==="r2_only"&&item.mediaStatus==="ready"&&item.sizeBytes>0&&item.sizeBytes<=100*1024*1024-32).length,ineligibleCount:items.filter(item=>item.archiveStatus==="r2_only"&&(item.mediaStatus!=="ready"||item.sizeBytes<=0||item.sizeBytes>100*1024*1024-32)).length,items})).sort((a,b)=>a.albumName.localeCompare(b.albumName));
-    return json({configured:arweaveConfigured(),albums});
+    return json({configured:arweaveArchiveConfigured(),albums});
   }
 
   if (route === "arweave/passphrases") {
@@ -190,7 +190,7 @@ export async function GET(request: Request) {
   if (route === "arweave/archive/price") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const bytes=Math.max(1,Math.min(2*1024*1024*1024,Number(new URL(request.url).searchParams.get("bytes")||1)));
-    try{return json({configured:arweaveConfigured(),...(await arweavePrice(bytes))});}catch(error:any){return json({configured:false,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
+    try{return json({configured:arweaveArchiveConfigured(),...(await arweavePrice(bytes))});}catch(error:any){return json({configured:false,error:error?.message||"ARWEAVE_PRICE_UNAVAILABLE"},503);}
   }
   if (route.startsWith("arweave/archive/verify/")) {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -542,7 +542,9 @@ export async function POST(request: Request) {
     return rows[0]?json({success:true,jobId,mediaId}):json({error:"Archive handoff or media item was not found."},404);
   }
   if (route === "arweave/archive/retry") {
-    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401); const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ RETURNING id",[String(body.jobId||""),user.id]); return rows[0]?json({success:true}):json({error:"Failed archive not found."},404);
+    const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
+    const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,worker_lease_id=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ AND error_message IS DISTINCT FROM 'LEGACY_ARCHIVE_RECONCILIATION_REQUIRED' RETURNING id",[String(body.jobId||""),user.id]);
+    return rows[0]?json({success:true}):json({error:"This archive could not be retried. Contact support for help checking an earlier submission."},409);
   }
 
   if (route === "notifications/read" || route === "notifications/clear") {
