@@ -4,6 +4,7 @@ import { triggerGlobalArweaveAlert } from './NotificationSystem';
 import { compressImageFile } from '../lib/imageCompressor';
 import { uploadMediaFile } from '../lib/mediaUpload';
 import { linkPermanentArchive, queuePermanentArchive } from '../lib/permanentArchive';
+import { ArchiveRecoveryChoice, useArchiveRecoveryChoice } from './ArchiveRecoveryChoice';
 import { getArchiveMasterPassphrase, setArchiveMasterPassphrase } from '../lib/archiveMasterSession';
 import { CloudImportModal, ImportedCloudMedia } from './CloudImportModal';
 import { BackgroundImportProgress, ImportActivitySummary } from './BackgroundImportProgress';
@@ -88,6 +89,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [people, setPeople] = useState('Wayne, Clara Pendelton');
   const [encryptionLevel, setEncryptionLevel] = useState<'Standard' | 'Vault Level 3' | 'Level 5 Protected' | 'Quantum-Proof'>('Level 5 Protected');
   const [archivalPassphrase, setArchivalPassphrase] = useState(() => getArchiveMasterPassphrase());
+  const archiveRecovery = useArchiveRecoveryChoice(isOpen);
   const [securityError, setSecurityError] = useState('');
   const securityInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -484,7 +486,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const handleStartArchiving = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (archivalPassphrase.length < 12) {
+    if (archiveRecovery.useIndependent && archivalPassphrase.length < 12) {
       setSecurityError('Enter your Vault Security passphrase to encrypt every file for permanent Arweave storage.');
       securityInputRef.current?.focus();
       return;
@@ -507,7 +509,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       }
     }
     if (!title) return;
-    setArchiveMasterPassphrase(archivalPassphrase);
+    const uploadPassphrase = archiveRecovery.useIndependent ? archivalPassphrase : null;
+    if (uploadPassphrase) setArchiveMasterPassphrase(uploadPassphrase);
 
     setIsArchiving(true);
     setArchiveProgress(5);
@@ -534,7 +537,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         let archiveError: string | undefined;
         if (selectedFile) {
           setArchiveStatusText('Encrypting the permanent original before it leaves this device...');
-          const archive = await queuePermanentArchive(selectedFile, archivalPassphrase, value => setArchiveProgress(5 + Math.round(value * 0.45)));
+          const archive = await queuePermanentArchive(selectedFile, uploadPassphrase, value => setArchiveProgress(5 + Math.round(value * 0.45)));
           archiveJobId = archive.jobId;
           archiveStatus = 'queued';
           setArchiveStep(2);
@@ -614,7 +617,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           let archiveError: string | undefined;
           if (item.file) {
             setArchiveStatusText(`Encrypting permanent item ${idx + 1} of ${totalItems} before upload...`);
-            const archive=await queuePermanentArchive(item.file,archivalPassphrase,value=>setArchiveProgress(Math.round(((idx+value/200)/totalItems)*90)),undefined,title);
+            const archive=await queuePermanentArchive(item.file,uploadPassphrase,value=>setArchiveProgress(Math.round(((idx+value/200)/totalItems)*90)),undefined,title);
             archiveJobId=archive.jobId;
             archiveStatus="queued";
             setArchiveStatusText(`Permanent handoff ${idx + 1} secured. Uploading its private viewing copy...`);
@@ -640,7 +643,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 const blob=await response.blob();
                 archiveFile=new File([blob],item.name,{type:contentType||blob.type||"application/octet-stream"});
               }
-              const archive=await queuePermanentArchive(archiveFile,archivalPassphrase,value=>setArchiveProgress(Math.round(((idx+value/100)/totalItems)*90)),storedMediaId,title);
+              const archive=await queuePermanentArchive(archiveFile,uploadPassphrase,value=>setArchiveProgress(Math.round(((idx+value/100)/totalItems)*90)),storedMediaId,title);
               archiveJobId=archive.jobId;
               archiveStatus="queued";
             } catch (error) {
@@ -1421,8 +1424,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             </div>
 
             <div className="rounded-2xl border border-[#F5D77F]/45 bg-[#DFB260]/10 p-3">
-              <label className="block text-[#FFF2A8] font-semibold mb-1">Vault Security passphrase <span className="text-amber-200">Required</span></label>
-              <input ref={securityInputRef} type="password" value={archivalPassphrase} onChange={event=>{setArchivalPassphrase(event.target.value);setSecurityError('');}} placeholder="Unlock permanent encryption (12+ characters)" minLength={12} required aria-describedby="permanent-storage-help" className="w-full bg-[#090512] border border-[#DFB260]/40 rounded-xl p-3 text-[#FFF2A8] focus:outline-none focus:border-[#F5D77F]" />
+              <ArchiveRecoveryChoice {...archiveRecovery} />
+              {archiveRecovery.useIndependent && <label className="mt-2 block text-[#FFF2A8] font-semibold">Independent archival passphrase
+                <input ref={securityInputRef} type="password" value={archivalPassphrase} onChange={event=>{setArchivalPassphrase(event.target.value);setSecurityError('');}} placeholder="At least 12 characters" minLength={12} required aria-describedby="permanent-storage-help" className="mt-1 w-full bg-[#090512] border border-[#DFB260]/40 rounded-xl p-3 text-[#FFF2A8] focus:outline-none focus:border-[#F5D77F]" />
+              </label>}
               <p id="permanent-storage-help" className="mt-2 text-[10px] text-[#C8B1E4]">Every upload is encrypted in this browser, staged privately in R2, and automatically queued for permanent storage on Arweave. A save is not complete until every item is queued.</p>
               {securityError && <p role="alert" className="mt-2 text-xs text-rose-300">{securityError}</p>}
             </div>
@@ -1452,7 +1457,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={cloudActivity.transferring > 0 || archivalPassphrase.length < 12}
+                disabled={cloudActivity.transferring > 0 || (archiveRecovery.useIndependent && archivalPassphrase.length < 12)}
                 className="gold-filled-btn px-6 py-2.5 text-xs cursor-pointer flex items-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Upload className="w-3.5 h-3.5" />

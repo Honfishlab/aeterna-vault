@@ -23,13 +23,19 @@ test("uses task-focused desktop navigation and an accessible mobile bottom bar",
   await expect(page.getByRole("button",{name:"More"})).toBeVisible();
 });
 
-test("requires permanent Arweave storage for every new memory", async ({ page }) => {
+test("defaults new uploads to account recovery and keeps an independent passphrase option", async ({ page }) => {
+  await page.route("**/api/arweave/archive/recovery-options", route => route.fulfill({json:{managed:true}}));
   await page.goto("/#search");
   await page.getByRole("button", { name:"Add memory" }).first().click();
-  await expect(page.getByText("Vault Security passphrase", { exact:false })).toBeVisible();
   await expect(page.getByText(/Every upload is encrypted in this browser.*automatically queued for permanent storage on Arweave/i)).toBeVisible();
+  const independent = page.getByRole('checkbox',{name:'Use my own archival passphrase'});
+  await expect(independent).toBeVisible();
+  await expect(independent).not.toBeChecked();
+  await expect(page.getByLabel('Independent archival passphrase')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Save permanently'})).toBeEnabled();
+  await independent.check();
   await expect(page.getByRole("button", { name:"Save permanently" })).toBeDisabled();
-  await page.getByPlaceholder("Unlock permanent encryption (12+ characters)").fill("family archive key");
+  await page.getByLabel('Independent archival passphrase').fill("family archive key");
   await expect(page.getByRole("button", { name:"Save permanently" })).toBeEnabled();
 });
 
@@ -46,7 +52,7 @@ test("secures ciphertext before uploading the private viewing copy", async ({ pa
   await page.getByRole("button",{name:"Add memory"}).first().click();
   await page.getByPlaceholder("e.g., Sunday afternoon with Grandma").fill("Ciphertext first memory");
   await page.locator("input[type=file]").setInputFiles({name:"memory.jpg",mimeType:"image/jpeg",buffer:Buffer.from("family memory bytes")});
-  await page.getByPlaceholder("Unlock permanent encryption (12+ characters)").fill("family archive key");
+  await page.getByLabel('Independent archival passphrase').fill("family archive key");
   await page.getByRole("button",{name:"Save permanently"}).click();
   await expect(page.getByText("Queued for permanent storage")).toBeVisible({timeout:10000});
   expect(calls).toEqual(["archive-presign","archive-cipher","archive-complete","media-presign","media-plain","media-complete","archive-link"]);
@@ -137,8 +143,8 @@ test("encrypts a small archive before staging and queues it for Arweave", async 
   await page.route("**/api/arweave/archive/complete", route => route.fulfill({contentType:"application/json",body:JSON.stringify({success:true,jobId:"archive-1"})}));
   await page.goto("/#account");
   await page.locator("input[type=file]").setInputFiles({name:"proof.txt",mimeType:"text/plain",buffer:Buffer.from("private family archive proof")});
-  await page.getByPlaceholder(/Archival passphrase/).fill("correct horse archive");
-  await page.getByRole("button",{name:/Encrypt and queue test archive/i}).click();
+  await page.getByLabel('Independent archival passphrase').fill("correct horse archive");
+  await page.getByRole("button",{name:/Encrypt and queue archive/i}).click();
   await expect(page.getByText(/Encrypted archive queued/i)).toBeVisible();
   expect(authorization.payloadHash).toHaveLength(64);
   expect([...authorization.payloadHash].every((character:string) => "abcdef0123456789".includes(character))).toBe(true);
@@ -180,14 +186,15 @@ test("Immortal Gateway uses verified archive jobs and gates controls", async ({ 
   await page.getByRole("button",{name:"Access & recovery"}).click();
   await expect(page.getByRole("heading",{name:"Unlock permanent files"})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Save a recovery method"})).toBeVisible();
-  await expect(page.getByRole("heading",{name:"Unify legacy archive security"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Older archive passphrases"})).toBeVisible();
+  await expect(page.getByRole('button',{name:/migrate.*legacy archives/i})).toHaveCount(0);
   await page.getByRole("button",{name:"Overview"}).click();
   await expect(page.getByRole("heading",{name:"Immortal Viewer"})).toBeVisible();
   await expect(page.getByRole("link",{name:/Open Immortal Viewer/i})).toHaveAttribute("href","https://arweave.net/allViewerTx");
   await expect(page.getByRole("button",{name:/Save independent access kit/i})).toBeVisible();
   await page.getByRole("button",{name:"Immortal Viewer",exact:true}).click();
   await expect(page.getByRole("button",{name:/Update Immortal Viewer/i})).toBeVisible();
-  await expect(page.getByText(/current Immortal Viewer does not include every confirmed file/i)).toBeVisible();
+  await expect(page.getByText(/current Immortal Viewer has new files available with independent recovery/i)).toBeVisible();
   await expect(page.getByLabel("Vault album")).toHaveValue("Family Album");
   await expect(page.getByText("1 of 1 items permanently confirmed",{exact:false})).toBeVisible();
   await page.getByRole("button",{name:"Archive records"}).click();

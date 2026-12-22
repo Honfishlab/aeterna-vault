@@ -1,4 +1,4 @@
-import { decryptArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES } from './permanentArchive';
+import { decryptArchiveCipher, decryptManagedArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES } from './permanentArchive';
 
 export interface PermanentRecoveryMedia {
   id: string;
@@ -71,6 +71,11 @@ export async function openPermanentMedia(record: PermanentRecoveryMedia, passphr
   }
   if (!cipher) throw new Error('This file could not be verified from Arweave. Try again in a moment.');
   signal.throwIfAborted();
+  if (record.encryptionMetadata?.keyManagement === 'managed-v1') {
+    const plain = await decryptManagedArchiveCipher(cipher, record.id, record.encryptionMetadata.iv, signal);
+    signal.throwIfAborted();
+    return new Blob([plain], { type: record.contentType });
+  }
   try {
     const plain = await decryptArchiveCipher(cipher, record.encryptionMetadata, passphrase);
     signal.throwIfAborted();

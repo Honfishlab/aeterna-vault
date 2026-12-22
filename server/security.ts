@@ -32,6 +32,7 @@ export async function sendAccountEmail(email: string, subject: string, text: str
     method: "POST",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to: [email], subject, text }),
+    signal: AbortSignal.timeout(10_000),
   });
   return response.ok;
 }

@@ -48,6 +48,8 @@ services:
         value: https://arweave.net
       - key: ARWEAVE_SECONDARY_GATEWAY_URL
         value: https://ardrive.net
+      - key: AETERNA_ARCHIVE_RECOVERY_KEYS
+        sync: false
 
   - type: worker
     name: aeterna-vault-arweave-worker

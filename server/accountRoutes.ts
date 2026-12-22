@@ -1,6 +1,6 @@
-import { authenticatedUser, hashPassword, normalizeEmail, validPassword, verifyPassword } from "./auth";
+import { authenticatedUser, hashPassword, validPassword, verifyPassword } from "./auth";
 import { execute, query } from "./db";
-import { consumeAccountToken, issueAccountToken, rateLimit, sendAccountEmail } from "./security";
+import { consumeAccountToken, issueAccountToken, rateLimit, sendAccountEmail, tokenHash } from "./security";
 
 const headers = { "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'", "X-Content-Type-Options": "nosniff" };
 const json = (data: unknown, status = 200, cookie?: string) => Response.json(data, { status, headers: cookie ? { ...headers, "Set-Cookie": cookie } : headers });
@@ -14,27 +14,23 @@ export async function accountPost(route: string, request: Request, body: any): P
     await execute("INSERT INTO audit_events(user_id,event_type,entity_type) VALUES($1,$2,$3)", [userId,"account.email_verified","user"]);
     return json({ success: true });
   }
-  if (route === "auth/request-reset") {
-    if (!(await rateLimit(request,"password-reset",5,15))) return json({ error: "Too many requests. Try again later." },429);
-    const email = normalizeEmail(String(body.email || ""));
-    const rows = await query<any>("SELECT id,email FROM users WHERE email=$1 AND status=$$active$$", [email]);
-    if (rows[0]) {
-      const token = await issueAccountToken(rows[0].id,"reset_password",1);
-      await sendAccountEmail(email,"Reset your Aeterna Vault password","Reset your password: " + new URL(request.url).origin + "/?resetToken=" + encodeURIComponent(token));
-      await execute("INSERT INTO audit_events(user_id,event_type,entity_type) VALUES($1,$2,$3)", [rows[0].id,"account.password_reset_requested","user"]);
-    }
-    return json({ success: true, message: "If that account exists, a reset email has been sent." });
-  }
   if (route === "auth/reset-password") {
     if (!(await rateLimit(request,"password-reset-confirm",10,15))) return json({ error: "Too many requests. Try again later." },429);
     const password = String(body.password || "");
     if (!validPassword(password)) return json({ error: "Password must be at least 12 characters." },400);
-    const userId = await consumeAccountToken(String(body.token || ""),"reset_password");
-    if (!userId) return json({ error: "Reset token is invalid or expired." },400);
-    await execute("UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2", [await hashPassword(password),userId]);
-    await execute("DELETE FROM sessions WHERE user_id=$1", [userId]);
-    await execute("INSERT INTO audit_events(user_id,event_type,entity_type) VALUES($1,$2,$3)", [userId,"account.password_reset","user"]);
-    return json({ success: true });
+    const [owner] = await query<{id: string; email: string}>(`WITH token AS (
+      UPDATE account_tokens t SET used_at=now() FROM users u WHERE t.token_hash=$1 AND t.purpose='reset_password'
+        AND t.used_at IS NULL AND t.expires_at>now() AND u.id=t.user_id AND u.status='active'
+        AND NOT EXISTS (SELECT 1 FROM vault_recovery_contacts c WHERE c.user_id=u.id AND c.accepted_at IS NOT NULL)
+        RETURNING t.user_id
+    ), updated AS (
+      UPDATE users u SET password_hash=$2,updated_at=now() FROM token WHERE u.id=token.user_id RETURNING u.id,u.email
+    ), revoked AS (DELETE FROM sessions WHERE user_id IN (SELECT id FROM updated)) SELECT id,email FROM updated`,
+    [await tokenHash(String(body.token || '')), await hashPassword(password)]);
+    if (!owner) return json({ error: "This reset link is invalid or expired. Request a new link from Recover my vault." },400);
+    await execute("INSERT INTO audit_events(user_id,event_type,entity_type) VALUES($1,$2,$3)", [owner.id,"account.password_reset","user"]);
+    await sendAccountEmail(owner.email, 'Your Aeterna Vault password changed', 'Your vault password changed through a recovery link. If this was unexpected, secure your email account and contact Aeterna.').catch(() => false);
+    return json({ success: true, message: 'Your vault password was reset. Sign in to open your vault.' },200,clearCookie);
   }
 
   if (!["account/profile","account/password","account/session/revoke","account/delete","auth/request-verification"].includes(route)) return null;
