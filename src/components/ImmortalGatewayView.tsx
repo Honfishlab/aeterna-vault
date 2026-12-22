@@ -297,6 +297,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#F5D77F]">Vault protection and permanent storage</p><h1 className="mt-2 font-cinzel text-3xl font-bold text-[#FFF2A8]">Vault Security</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-[#D8CCE8]">Protect access to your permanent files, keep a recovery method, and choose what—if anything—you want to publish publicly. Your everyday memories remain private unless you deliberately archive or publish them.</p></div>
           <div className="flex flex-wrap gap-2">
+            <a href="/family-recovery" className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><KeyRound aria-hidden="true" className="h-4 w-4"/>Family Recovery</a>
             <button onClick={() => void load()} disabled={loading} className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs disabled:opacity-40"><RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"}/>Check status</button>
           </div>
         </div>
