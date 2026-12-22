@@ -138,7 +138,15 @@ export async function GET(request: Request) {
 
   if (route === "arweave/archive/jobs") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
-    const jobs=await query("SELECT id,media_object_id AS \"mediaId\",original_name AS \"name\",album_name AS \"albumName\",encrypted_size_bytes AS \"sizeBytes\",payload_sha256 AS \"payloadHash\",encryption_metadata AS \"encryptionMetadata\",original_content_type AS \"contentType\",status,transaction_id AS \"transactionId\",reward_winston AS \"rewardWinston\",block_height AS \"blockHeight\",confirmations,error_message AS error,created_at AS \"createdAt\",confirmed_at AS \"confirmedAt\" FROM arweave_storage_jobs WHERE user_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]);
+    const jobs=await query(`SELECT a.id,a.media_object_id AS "mediaId",a.original_name AS "name",a.album_name AS "albumName",
+      a.encrypted_size_bytes AS "sizeBytes",a.payload_sha256 AS "payloadHash",a.encryption_metadata AS "encryptionMetadata",
+      a.original_content_type AS "contentType",a.status,a.transaction_id AS "transactionId",a.reward_winston AS "rewardWinston",
+      a.block_height AS "blockHeight",a.confirmations,a.error_message AS error,a.created_at AS "createdAt",a.confirmed_at AS "confirmedAt",
+      m.id AS "privateMediaId",m.thumbnail_object_key IS NOT NULL AS "hasPrivateThumbnail"
+      FROM arweave_storage_jobs a LEFT JOIN media_objects m
+      ON m.id=a.media_object_id AND m.user_id=a.user_id AND m.status='ready' AND m.deleted_at IS NULL
+      AND split_part(m.content_type,'/',1)=split_part(a.original_content_type,'/',1)
+      WHERE a.user_id=$1 ORDER BY a.created_at DESC LIMIT 500`,[user.id]);
     return json({configured:arweaveArchiveConfigured(),jobs});
   }
   if (route === "arweave/albums") {

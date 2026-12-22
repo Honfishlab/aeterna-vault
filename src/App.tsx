@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { ViewMode, MemoryItem, LegacyLetter, MemorialShrine, WalletState, Heir, InheritanceTriggerConfig, UserProfile } from './types';
 import { INITIAL_MEMORIES, INITIAL_LETTERS, INITIAL_MEMORIALS, INITIAL_HEIRS, INITIAL_TRIGGER_CONFIG } from './data/mockData';
 import { setVaultItem, getVaultItem, removeVaultItem, safeSetLocalStorage } from './lib/storage';
+import { clearArchiveMasterPassphrase } from './lib/archiveMasterSession';
 import { Navbar } from './components/Navbar';
 import { UploadModal } from './components/UploadModal';
 import { VideoRecorderModal } from './components/VideoRecorderModal';
@@ -288,6 +289,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    clearArchiveMasterPassphrase();
     setCurrentUser(null);
     setCurrentView('landing');
     try {
@@ -597,7 +599,7 @@ export default function App() {
 
         {currentView === 'storage' && <StorageManagementView onOpenRecycle={() => setCurrentView('recycle')} />}
 
-        {currentView === 'account' && <AccountManagementView onSignedOut={() => { setCurrentUser(null); localStorage.removeItem('aeterna_user_profile'); setCurrentView('landing'); }} />}
+        {currentView === 'account' && <AccountManagementView onSignedOut={handleSignOut} />}
 
         {currentView === 'audit' && (
           <AuditView
