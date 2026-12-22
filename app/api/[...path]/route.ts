@@ -11,6 +11,10 @@ import { arweaveArchiveConfigured, arweaveConfigured, arweavePrice, arweaveTrans
 import { buildArweaveCollectionHtml } from "../../../server/arweaveCollection";
 import { startArweaveWorker } from "../../../server/arweaveWorker";
 import { rateLimit } from "../../../server/security";
+import { listPasskeys, passkeyPost } from "../../../server/passkeys";
+import { recoveryContact, recoveryPost } from "../../../server/vaultRecovery";
+import { managedRecoveryAvailable, protectArchiveKey, recoverManagedArchive } from "../../../server/managedArchiveRecovery";
+import { isVaultOrigin } from "../../../server/vaultSecurityHttp";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -122,6 +126,12 @@ async function requestBody(request: Request) {
 
 export async function GET(request: Request) {
   const route = routeName(request);
+  if (route === 'auth/passkeys') return listPasskeys(request);
+  if (route === 'auth/recovery/contact') return recoveryContact(request);
+  if (route === 'arweave/archive/recovery-options') {
+    const user = await authenticatedUser(request);
+    return user ? json({ managed: managedRecoveryAvailable() }) : json({ error: 'Authentication required.' }, 401);
+  }
 
   if (route === "audit/files") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
@@ -423,7 +433,7 @@ export async function GET(request: Request) {
     try {
       await query("SELECT 1 AS connected");
       const workers = await query<any>("SELECT worker_name AS name,last_seen_at AS \"lastSeenAt\",last_seen_at>NOW()-INTERVAL $$2 minutes$$ AS healthy FROM worker_heartbeats ORDER BY worker_name");
-      return json({ ok: true, service: "aeterna-vault", storage: "postgresql", databaseConfigured: true, databaseConnected: true, mediaStorageConfigured: r2Configured(), aiConfigured: Boolean(gemini()), workers });
+      return json({ ok: true, service: "aeterna-vault", storage: "postgresql", databaseConfigured: true, databaseConnected: true, mediaStorageConfigured: r2Configured(), aiConfigured: Boolean(gemini()), managedArchiveRecoveryConfigured: managedRecoveryAvailable(), workers });
     } catch (error) {
       return json({ ok: false, service: "aeterna-vault", databaseConfigured: true, databaseConnected: false, mediaStorageConfigured: r2Configured(), ...databaseError(error) }, 503);
     }
@@ -468,6 +478,10 @@ export async function POST(request: Request) {
 
   if (["arweave/passphrases/save", "arweave/passphrases/delete", "arweave/passphrases/retrieved", "arweave/collection/publish", "arweave/archive/presign", "arweave/archive/complete", "arweave/archive/link", "arweave/archive/retry", "notifications/read", "notifications/clear", "auth/register", "auth/login", "auth/logout", "auth/request-reset", "auth/reset-password", "auth/request-verification", "auth/verify-email", "account/profile", "account/password", "account/session/revoke", "account/delete", "vault/sync", "media/presign", "media/complete", "media/trash", "media/restore", "media/trash-album", "media/restore-album", "media/purge-album", "media/thumbnail/select", "integrations/google/import", "integrations/google/disconnect", "import-jobs/queue-drive", "integrations/google-photos/session", "integrations/google-photos/queue", "import-jobs/cancel", "import-jobs/retry", "import-jobs/session-action", "import-jobs/acknowledge"].includes(route) && !sameOrigin(request)) return json({ error: "Cross-site request rejected." }, 403);
 
+  if (route.startsWith('auth/passkey/')) return passkeyPost(route, request, body ?? {});
+  if (route.startsWith('auth/recovery/') || route === 'auth/request-reset') return recoveryPost(route, request, body ?? {});
+  if (route === 'arweave/archive/recovery-key') return recoverManagedArchive(request, body?.jobId);
+
   if (route === "arweave/passphrases/save") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const label=String(body.label||"").trim().slice(0,100);
@@ -505,14 +519,17 @@ export async function POST(request: Request) {
     const albumByMediaId=new Map<string,string>();
     for(const memory of memories){if(memory?.mediaId&&memory?.albumName&&!albumByMediaId.has(String(memory.mediaId)))albumByMediaId.set(String(memory.mediaId),String(memory.albumName));}
     if(allFiles){
-      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
-      if(!archives.length)return json({error:"No confirmed Arweave archives are available."},409);
+      archives=await query<any>("SELECT DISTINCT ON (COALESCE(media_object_id,id)) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND status=$$confirmed$$ AND transaction_id IS NOT NULL AND managed_recovery_key IS NULL ORDER BY COALESCE(media_object_id,id),confirmed_at DESC,created_at DESC",[user.id]);
+      if(!archives.length)return json({error:"No confirmed archives with independent recovery are available."},409);
     }else{
       const mediaIds=[...new Set<string>(memories.filter((item:any)=>String(item?.albumName||"").toLowerCase()===albumName!.toLowerCase()&&item?.mediaId).map((item:any)=>String(item.mediaId)))];
       if(!mediaIds.length)return json({error:"The selected album has no linked media."},409);
       archives=await query<any>("SELECT DISTINCT ON (media_object_id) id,media_object_id AS \"mediaId\",original_name AS name,transaction_id AS \"transactionId\",payload_sha256 AS \"payloadHash\",original_content_type AS \"contentType\",encrypted_size_bytes AS \"sizeBytes\",encryption_metadata AS \"encryptionMetadata\" FROM arweave_storage_jobs WHERE user_id=$1 AND media_object_id=ANY($2::text[]) AND status=$$confirmed$$ AND transaction_id IS NOT NULL ORDER BY media_object_id,confirmed_at DESC,created_at DESC",[user.id,mediaIds]);
       if(!archives.length)return json({error:"This album has no confirmed Arweave archives yet."},409);
       if(archives.length!==mediaIds.length)return json({error:`This album is not ready: ${archives.length} of ${mediaIds.length} items are confirmed on Arweave.`},409);
+    }
+    if (archives.some(archive => archive.encryptionMetadata?.keyManagement === 'managed-v1')) {
+      return json({ error: 'Independent viewers require copies saved with an independent passphrase. Account-managed copies can be opened from Family Recovery.' }, 409);
     }
     archives=archives.map(archive=>({...archive,albumName:albumName||albumByMediaId.get(String(archive.mediaId||""))||"Unassigned Archive"}));
     try{
@@ -533,8 +550,20 @@ export async function POST(request: Request) {
     const name=String(body.name||"").slice(0,255),albumName=String(body.albumName||"").trim().slice(0,200)||null,contentType=String(body.contentType||"application/octet-stream").slice(0,100),hash=String(body.payloadHash||"").toLowerCase(),size=Number(body.size||0);
     if(!name||!/^[a-f0-9]{64}$/.test(hash)||!Number.isSafeInteger(size)||size<1||size>100*1024*1024)return json({error:"Encrypted archive must be between 1 byte and 100 MB with a SHA-256 hash."},400);
     const id=crypto.randomUUID(),objectKey="archives/"+user.id+"/"+id+".bin";
+    let metadata = body.encryptionMetadata || {};
+    let protectedKey = null;
+    if (metadata.keyManagement === 'managed-v1' || body.managedFileKey !== undefined) {
+      if (!isVaultOrigin(request)) return json({ error: 'Use the Aeterna Vault website to continue.' }, 403);
+      if (metadata.keyManagement !== 'managed-v1' || typeof metadata.iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(metadata.iv)) {
+        return json({ error: 'Invalid managed archive encryption metadata.' }, 400);
+      }
+      if (!managedRecoveryAvailable()) return json({ error: 'Managed recovery is temporarily unavailable.' }, 503);
+      protectedKey = protectArchiveKey(body.managedFileKey, { userId: user.id, jobId: id, payloadHash: hash });
+      if (!protectedKey) return json({ error: 'Invalid managed archive key.' }, 400);
+      metadata = { schema:3, algorithm:'AES-256-GCM', keyManagement:'managed-v1', iv:metadata.iv };
+    }
     const {client,PutObjectCommand,getSignedUrl}=await r2Modules(); const uploadUrl=await getSignedUrl(client,new PutObjectCommand({Bucket:r2Bucket(),Key:objectKey,ContentType:"application/octet-stream"}),{expiresIn:600});
-    await execute("INSERT INTO arweave_storage_jobs(id,user_id,media_object_id,r2_object_key,original_name,original_content_type,encrypted_size_bytes,payload_sha256,encryption_metadata,album_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)",[id,user.id,body.mediaId?String(body.mediaId):null,objectKey,name,contentType,size,hash,JSON.stringify(body.encryptionMetadata||{}),albumName]);
+    await execute("INSERT INTO arweave_storage_jobs(id,user_id,media_object_id,r2_object_key,original_name,original_content_type,encrypted_size_bytes,payload_sha256,encryption_metadata,album_name,managed_recovery_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11::jsonb)",[id,user.id,body.mediaId?String(body.mediaId):null,objectKey,name,contentType,size,hash,JSON.stringify(metadata),albumName,protectedKey ? JSON.stringify(protectedKey) : null]);
     return json({jobId:id,uploadUrl,expiresIn:600});
   }
   if (route === "arweave/archive/complete") {

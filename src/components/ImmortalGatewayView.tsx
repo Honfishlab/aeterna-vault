@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, Download, ExternalLink, FileCheck, FolderArchive, Globe, KeyRound, LayoutDashboard, ListChecks, Loader2, Lock, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Heir, LegacyLetter, MemoryItem } from "../types";
 import { MAX_PERMANENT_ARCHIVE_BYTES, queuePermanentArchive, verifyAndDecryptArchive } from "../lib/permanentArchive";
-import { getArchiveMasterPassphrase } from "../lib/archiveMasterSession";
+import { ArchiveRecoveryChoice, useArchiveRecoveryChoice } from './ArchiveRecoveryChoice';
 import { PassphraseRecoveryVault } from "./PassphraseRecoveryVault";
 import { ArchiveMasterSecurity } from "./ArchiveMasterSecurity";
 import { getSecurityActivity, recordSecurityActivity, SecurityActivityItem } from "../lib/securityActivity";
@@ -73,11 +73,10 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
   const [acknowledgePermanent, setAcknowledgePermanent] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishingAll, setPublishingAll] = useState(false);
-  const [rekeying, setRekeying] = useState(false);
-  const [rekeyProgress, setRekeyProgress] = useState({current:0,total:0,item:""});
   const [albums, setAlbums] = useState<AlbumReadiness[]>([]);
   const [selectedAlbumName, setSelectedAlbumName] = useState("");
   const [albumPassphrase, setAlbumPassphrase] = useState("");
+  const albumRecovery = useArchiveRecoveryChoice();
   const [bulkArchiving, setBulkArchiving] = useState(false);
   const [bulkProgress, setBulkProgress] = useState({current:0,total:0,item:"",percent:0});
   const [estimatedCost, setEstimatedCost] = useState("");
@@ -139,12 +138,13 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
 
   const recover = async () => {
     if (!selected || !verified) return;
-    const passphrase = window.prompt("Enter the archival passphrase. It remains in this browser only:");
-    if (!passphrase) return;
+    const managed = selected.encryptionMetadata?.keyManagement === 'managed-v1';
+    const passphrase = managed ? '' : window.prompt('Enter the archival passphrase:');
+    if (!managed && !passphrase) return;
     setRecovering(true);
     setError("");
     try {
-      const blob = await verifyAndDecryptArchive(selected, passphrase);
+      const blob = await verifyAndDecryptArchive(selected, passphrase || '');
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -173,7 +173,8 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
   const allFilesViewer = useMemo(() => viewers.find(viewer => !viewer.albumName && viewer.status === "confirmed"), [viewers]);
   const pendingAllFilesViewer = useMemo(() => viewers.find(viewer => !viewer.albumName && viewer.status === "submitted"), [viewers]);
   const confirmedArchiveCount = jobs.filter(job=>job.status==="confirmed").length;
-  const allFilesViewerOutdated = Boolean(allFilesViewer && (allFilesViewer.itemCount < confirmedArchiveCount || Number(allFilesViewer.schemaVersion || 1) < 3));
+  const independentArchiveCount = new Set(jobs.filter(job=>job.status==='confirmed'&&job.encryptionMetadata?.keyManagement!=='managed-v1').map(job=>job.mediaId||job.id)).size;
+  const allFilesViewerOutdated = Boolean(allFilesViewer && (allFilesViewer.itemCount < independentArchiveCount || Number(allFilesViewer.schemaVersion || 1) < 3));
 
   const downloadImmortalAccessKit = () => {
     if (!allFilesViewer) return;
@@ -209,9 +210,9 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
   };
 
   const publishAllFilesViewer = async () => {
-    const confirmedCount=confirmedArchiveCount;
+    const confirmedCount=independentArchiveCount;
     if(!confirmedCount)return;
-    if(!window.confirm(`Publish an independent Arweave viewer containing all ${confirmedCount} confirmed permanent archives? The viewer and its public metadata cannot be removed.`))return;
+    if(!window.confirm(`Publish an Arweave viewer containing ${confirmedCount} confirmed archives with independent recovery? The viewer and its public metadata cannot be removed.`))return;
     setPublishingAll(true);setError("");
     try{
       const response=await fetch("/api/arweave/collection/publish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:"Aeterna — All Permanent Archives",scope:"all",acknowledgePermanent:true})});
@@ -222,26 +223,10 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
   };
 
   const legacyArchiveJobs = useMemo(() => {
-    const modernMedia=new Set(jobs.filter(job=>job.mediaId && job.encryptionMetadata?.keyManagement==="envelope-v1" && !["failed","cancelled"].includes(job.status)).map(job=>job.mediaId));
+    const modernMedia=new Set(jobs.filter(job=>job.mediaId && ['envelope-v1','managed-v1'].includes(String(job.encryptionMetadata?.keyManagement)) && !["failed","cancelled"].includes(job.status)).map(job=>job.mediaId));
     const seen=new Set<string>();
     return jobs.filter(job=>{const mediaId=String(job.mediaId||"");if(!mediaId||seen.has(mediaId)||modernMedia.has(mediaId)||job.status!=="confirmed")return false;seen.add(mediaId);return true;});
   },[jobs]);
-
-  const migrateLegacyArchives = async () => {
-    const master=getArchiveMasterPassphrase();
-    if(master.length<12){setError("Unlock Permanent Vault Master Security before migrating legacy archives.");return;}
-    if(!legacyArchiveJobs.length||!window.confirm(`Create ${legacyArchiveJobs.length} new master-secured Arweave archives from the private originals? Existing permanent transactions remain unchanged and network fees apply.`))return;
-    setRekeying(true);setError("");setRekeyProgress({current:0,total:legacyArchiveJobs.length,item:""});
-    try{
-      for(let index=0;index<legacyArchiveJobs.length;index+=1){
-        const job=legacyArchiveJobs[index];setRekeyProgress({current:index+1,total:legacyArchiveJobs.length,item:job.name});
-        const response=await fetch(`/api/media/${encodeURIComponent(String(job.mediaId))}`,{cache:"no-store"});if(!response.ok)throw new Error(`Could not load ${job.name} from private storage.`);
-        const blob=await response.blob(),file=new File([blob],job.name,{type:job.contentType||blob.type||"application/octet-stream"});
-        await queuePermanentArchive(file,master,undefined,String(job.mediaId),job.albumName);
-      }
-      await load();
-    }catch(reason){setError(reason instanceof Error?reason.message:"Legacy archive migration failed.");await load();}finally{setRekeying(false);}
-  };
 
   const selectedAlbum = useMemo(() => albums.find(album => album.albumName === selectedAlbumName), [albums, selectedAlbumName]);
   const albumReady = Boolean(selectedAlbum && selectedAlbum.itemCount > 0 && selectedAlbum.confirmedCount === selectedAlbum.itemCount);
@@ -257,7 +242,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
 
   const archiveEligibleAlbumItems = async () => {
     if (!selectedAlbum) return;
-    if (albumPassphrase.length < 12) { setError("Use an archival passphrase of at least 12 characters."); return; }
+    if (albumRecovery.useIndependent && albumPassphrase.length < 12) { setError("Use an independent passphrase of at least 12 characters."); return; }
     const eligible=selectedAlbum.items.filter(item=>item.archiveStatus==="r2_only"&&item.mediaStatus==="ready"&&item.sizeBytes>0&&item.sizeBytes<=MAX_PERMANENT_ARCHIVE_BYTES);
     if (!eligible.length) { setError("This album has no eligible R2-only items to queue."); return; }
     if (!window.confirm(`Permanently archive ${eligible.length} eligible items from “${selectedAlbum.albumName}” to Arweave? This cannot be undone.`)) return;
@@ -270,7 +255,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
         if(!response.ok)throw new Error(`Could not load ${item.name} from private storage.`);
         const blob=await response.blob();
         const file=new File([blob],item.name,{type:item.contentType||blob.type||"application/octet-stream"});
-        await queuePermanentArchive(file,albumPassphrase,value=>setBulkProgress({current:index+1,total:eligible.length,item:item.name,percent:value}),item.mediaId,selectedAlbum.albumName);
+        await queuePermanentArchive(file,albumRecovery.useIndependent?albumPassphrase:null,value=>setBulkProgress({current:index+1,total:eligible.length,item:item.name,percent:value}),item.mediaId,selectedAlbum.albumName);
       }
       setAlbumPassphrase("");
       await load();
@@ -301,6 +286,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
           <div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#F5D77F]">Vault protection and permanent storage</p><h1 className="mt-2 font-cinzel text-3xl font-bold text-[#FFF2A8]">Vault Security</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-[#D8CCE8]">Protect access to your permanent files, keep a recovery method, and choose what—if anything—you want to publish publicly. Your everyday memories remain private unless you deliberately archive or publish them.</p></div>
           <div className="flex flex-wrap gap-2">
             <a href="/family-recovery" className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><KeyRound aria-hidden="true" className="h-4 w-4"/>Family Recovery</a>
+            <a href="/?settings=recovery#account" className="gold-beveled-btn flex min-h-11 items-center px-4 py-2 text-xs">Passkey settings</a>
             <button onClick={() => void load()} disabled={loading} className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs disabled:opacity-40"><RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"}/>Check status</button>
           </div>
         </div>
@@ -312,7 +298,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
       {activePanel==="overview"&&<>
         <section className="grid gap-4 md:grid-cols-[1.25fr_1fr]">
           <div className="cosmic-card-gold rounded-3xl p-6"><div className="flex items-center gap-3"><div className={`flex h-12 w-12 items-center justify-center rounded-2xl ${configured?"bg-emerald-500/15 text-emerald-300":"bg-amber-500/15 text-amber-200"}`}><ShieldCheck className="h-6 w-6"/></div><div><p className="text-xs font-semibold text-[#C8B1E4]">Overall status</p><h2 className="font-cinzel text-2xl text-[#FFF2A8]">{configured?"Archive service is ready":"Archive setup needs attention"}</h2></div></div><p className="mt-4 text-sm leading-6 text-[#D8CCE8]">{configured?`${confirmedArchiveCount} permanent ${confirmedArchiveCount===1?"copy is":"copies are"} confirmed. Review access and recovery before publishing more.`:"Permanent archiving is unavailable until the service wallet is configured. Your private vault files are not affected."}</p></div>
-          <div className="grid grid-cols-2 gap-3"><div className="rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Permanent copies</p><p className="mt-2 text-3xl font-bold text-[#FFF2A8]">{confirmedArchiveCount}</p></div><div className="rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Needs migration</p><p className={`mt-2 text-3xl font-bold ${legacyArchiveJobs.length?"text-amber-200":"text-emerald-300"}`}>{legacyArchiveJobs.length}</p></div><div className="col-span-2 rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Public collection</p><p className="mt-2 font-semibold text-[#FFF2A8]">{pendingAllFilesViewer?"Publication pending":allFilesViewer?`${allFilesViewer.itemCount} items published`:"Not published"}</p></div></div>
+          <div className="grid grid-cols-2 gap-3"><div className="rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Permanent copies</p><p className="mt-2 text-3xl font-bold text-[#FFF2A8]">{confirmedArchiveCount}</p></div><div className="rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Older passphrase archives</p><p className={`mt-2 text-3xl font-bold ${legacyArchiveJobs.length?"text-amber-200":"text-emerald-300"}`}>{legacyArchiveJobs.length}</p></div><div className="col-span-2 rounded-2xl border border-[#DFB260]/25 bg-[#160D27]/90 p-4"><p className="text-xs text-[#C8B1E4]">Public collection</p><p className="mt-2 font-semibold text-[#FFF2A8]">{pendingAllFilesViewer?"Publication pending":allFilesViewer?`${allFilesViewer.itemCount} items published`:"Not published"}</p></div></div>
         </section>
 
         <section className="cosmic-card-gold rounded-3xl p-6">
@@ -335,13 +321,13 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
       <section className="rounded-3xl border border-[#DFB260]/30 bg-[#160D27]/92 p-6"><p className="text-xs font-semibold uppercase tracking-widest text-[#F5D77F]">Access and recovery</p><h2 className="mt-2 font-cinzel text-2xl text-[#FFF2A8]">Two things protect your permanent files</h2><div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-2xl bg-[#120B21] p-4"><strong className="text-[#FFF2A8]">1. Master passphrase</strong><p className="mt-2 text-sm leading-5 text-[#C8B1E4]">Used in this browser to unlock encrypted permanent copies. It is never sent to Aeterna.</p></div><div className="rounded-2xl bg-[#120B21] p-4"><strong className="text-[#FFF2A8]">2. Recovery key</strong><p className="mt-2 text-sm leading-5 text-[#C8B1E4]">A separate key you keep somewhere safe. You need it if you forget the master passphrase.</p></div></div><p className="mt-4 rounded-xl border border-amber-300/25 bg-amber-500/10 p-3 text-xs leading-5 text-amber-100"><strong>Important:</strong> Aeterna cannot reset either secret or decrypt your permanent files. Store the recovery key outside this vault.</p></section>
       <ArchiveMasterSecurity/>
 
-      {legacyArchiveJobs.length>0&&<section className="rounded-3xl border border-amber-300/30 bg-amber-500/10 p-6"><div className="flex flex-wrap items-center justify-between gap-4"><div><h2 className="font-cinzel text-xl text-[#FFF2A8]">Unify legacy archive security</h2><p className="mt-2 max-w-3xl text-xs text-amber-100">{legacyArchiveJobs.length} confirmed legacy archives still use older per-upload passphrases. Create new envelope-encrypted transactions from their private originals so one master passphrase unlocks the current collection.</p></div><button onClick={migrateLegacyArchives} disabled={rekeying} className="gold-filled-btn px-5 py-3 text-xs disabled:opacity-40">{rekeying?<Loader2 className="mr-2 inline h-4 w-4 animate-spin"/>:<Lock className="mr-2 inline h-4 w-4"/>}Migrate {legacyArchiveJobs.length} legacy archives</button></div>{rekeying&&<div className="mt-4 rounded-xl bg-black/20 p-3 text-xs text-[#FFF2A8]">Re-keying {rekeyProgress.current} of {rekeyProgress.total}: {rekeyProgress.item}. Keep this page open during browser encryption.</div>}</section>}
+      {legacyArchiveJobs.length>0&&<section className="rounded-3xl border border-[#DFB260]/30 bg-[#160D27] p-6"><h2 className="font-cinzel text-xl text-[#FFF2A8]">Older archive passphrases</h2><p className="mt-2 text-sm text-[#D8CCE8]">{legacyArchiveJobs.length} confirmed archives use their original passphrases. Open available private copies from Family Recovery.</p><a className="mt-3 inline-block text-sm text-[#F5D77F] underline" href="/family-recovery">Open Family Recovery</a></section>}
 
       <PassphraseRecoveryVault/>
       </>}
 
       {activePanel==="publish"&&<>
-      <section className="cosmic-card rounded-3xl p-6"><p className="text-xs font-semibold uppercase tracking-widest text-[#F5D77F]">Independent archive access</p><h2 className="mt-2 font-cinzel text-2xl text-[#FFF2A8]">Your Immortal Viewer</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-[#D8CCE8]">This self-contained page and its encrypted files live on Arweave—not on Aeterna. It remains usable through independent gateways if this app disappears. Titles and file information are public; readable files still require your passphrase.</p><div className="mt-5 flex flex-wrap gap-3">{allFilesViewer&&<><a href={`https://arweave.net/${allFilesViewer.transactionId}`} target="_blank" rel="noreferrer" className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><ExternalLink className="h-4 w-4"/>Open Immortal Viewer ({allFilesViewer.itemCount})</a><button onClick={downloadImmortalAccessKit} className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><Download className="h-4 w-4"/>Download access kit</button></>}{(!allFilesViewer||allFilesViewerOutdated)&&!pendingAllFilesViewer&&<button onClick={publishAllFilesViewer} disabled={publishingAll||confirmedArchiveCount===0} className="gold-filled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs disabled:opacity-30">{publishingAll?<Loader2 className="h-4 w-4 animate-spin"/>:<Globe className="h-4 w-4"/>}{allFilesViewerOutdated?`Update Immortal Viewer (${confirmedArchiveCount} files)`:"Create Immortal Viewer"}</button>}</div>{pendingAllFilesViewer&&<p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-100">Your Immortal Viewer is being published. It will become available after permanent storage confirms it.</p>}{allFilesViewerOutdated&&!pendingAllFilesViewer&&<p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-100">Your current Immortal Viewer does not include every confirmed file. Updating it creates a new permanent version; the previous version remains available.</p>}</section>
+      <section className="cosmic-card rounded-3xl p-6"><p className="text-xs font-semibold uppercase tracking-widest text-[#F5D77F]">Independent archive access</p><h2 className="mt-2 font-cinzel text-2xl text-[#FFF2A8]">Your Immortal Viewer</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-[#D8CCE8]">This self-contained page and its encrypted files live on Arweave—not on Aeterna. It remains usable through independent gateways if this app disappears. Titles and file information are public; readable files still require your passphrase.</p><div className="mt-5 flex flex-wrap gap-3">{allFilesViewer&&<><a href={`https://arweave.net/${allFilesViewer.transactionId}`} target="_blank" rel="noreferrer" className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><ExternalLink className="h-4 w-4"/>Open Immortal Viewer ({allFilesViewer.itemCount})</a><button onClick={downloadImmortalAccessKit} className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs"><Download className="h-4 w-4"/>Download access kit</button></>}{(!allFilesViewer||allFilesViewerOutdated)&&!pendingAllFilesViewer&&<button onClick={publishAllFilesViewer} disabled={publishingAll||independentArchiveCount===0} className="gold-filled-btn flex min-h-11 items-center gap-2 px-4 py-2 text-xs disabled:opacity-30">{publishingAll?<Loader2 className="h-4 w-4 animate-spin"/>:<Globe className="h-4 w-4"/>}{allFilesViewerOutdated?`Update Immortal Viewer (${independentArchiveCount} files)`:"Create Immortal Viewer"}</button>}</div>{pendingAllFilesViewer&&<p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-100">Your Immortal Viewer is being published. It will become available after permanent storage confirms it.</p>}{allFilesViewerOutdated&&!pendingAllFilesViewer&&<p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-100">Your current Immortal Viewer has new files available with independent recovery. Updating it creates a new permanent version; the previous version remains available.</p>}</section>
       <section className="cosmic-card-gold rounded-3xl p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#F5D77F]">Publish one album</p><h2 className="mt-2 font-cinzel text-2xl text-[#FFF2A8]">Create a permanent album viewer</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-[#C8B1E4]">Choose an album, make permanent encrypted copies of any remaining files, then review and publish its public viewer.</p></div>
@@ -363,7 +349,7 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
           {selectedAlbum.eligibleCount>0&&<div className="rounded-2xl border border-[#DFB260]/30 bg-[#120B21]/70 p-4">
             <h3 className="font-cinzel text-sm text-[#FFF2A8]">Queue eligible album items</h3>
             <p className="mt-1 text-xs text-[#C8B1E4]">Legacy R2-only files up to 100 MB are fetched privately, encrypted locally one at a time, and staged for the Arweave worker. New uploads enter this flow automatically. Aeterna never stores this passphrase.</p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_auto]"><input type="password" value={albumPassphrase} onChange={event=>setAlbumPassphrase(event.target.value)} disabled={bulkArchiving} placeholder="Album archival passphrase (12+ characters)" className="rounded-xl border border-[#DFB260]/40 bg-[#0B0712] p-3 text-sm text-[#FFF2A8]"/><button onClick={archiveEligibleAlbumItems} disabled={bulkArchiving||albumPassphrase.length<12} className="gold-filled-btn flex items-center justify-center gap-2 px-5 py-3 text-xs disabled:opacity-30">{bulkArchiving?<Loader2 className="h-4 w-4 animate-spin"/>:<Lock className="h-4 w-4"/>}Encrypt & queue {selectedAlbum.eligibleCount} items</button></div>
+            <div className="mt-3 space-y-3"><ArchiveRecoveryChoice {...albumRecovery}/>{albumRecovery.useIndependent&&<input type="password" aria-label="Independent album passphrase" value={albumPassphrase} onChange={event=>setAlbumPassphrase(event.target.value)} disabled={bulkArchiving} placeholder="At least 12 characters" className="rounded-xl border border-[#DFB260]/40 bg-[#0B0712] p-3 text-sm text-[#FFF2A8]"/>}<button onClick={archiveEligibleAlbumItems} disabled={bulkArchiving||(albumRecovery.useIndependent&&albumPassphrase.length<12)} className="gold-filled-btn flex items-center justify-center gap-2 px-5 py-3 text-xs disabled:opacity-30">{bulkArchiving?<Loader2 className="h-4 w-4 animate-spin"/>:<Lock className="h-4 w-4"/>}Encrypt & queue {selectedAlbum.eligibleCount} new items</button></div>
           </div>}
 
           {bulkArchiving&&<div className="rounded-2xl border border-amber-300/30 bg-amber-500/10 p-4"><div className="flex justify-between gap-3 text-xs text-[#FFF2A8]"><span className="truncate">Item {bulkProgress.current} of {bulkProgress.total}: {bulkProgress.item}</span><span>{bulkProgress.percent}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-black/40"><div className="h-full bg-[#F5D77F] transition-all" style={{width:`${bulkProgress.percent}%`}}/></div><p className="mt-2 text-[10px] text-[#C8B1E4]">Keep this page open while browser encryption and staging are in progress. Arweave submission continues in the background afterward.</p></div>}

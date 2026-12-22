@@ -162,7 +162,7 @@ export interface UserProfile {
   name: string;
   email: string;
   role: 'Vault Owner' | 'Trustee' | 'Heir / Beneficiary';
-  authMethod: 'Email & Passcode' | 'ArConnect / Web3' | 'JWK Keyfile' | 'Heir Key Code';
+  authMethod: 'Email & Passcode' | 'Passkey' | 'ArConnect / Web3' | 'JWK Keyfile' | 'Heir Key Code';
   walletAddress?: string;
   avatarUrl?: string;
   signedInAt?: string;

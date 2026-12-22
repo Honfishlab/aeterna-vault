@@ -6,7 +6,7 @@ import { clearArchiveMasterPassphrase, getArchiveMasterPassphrase, setArchiveMas
 import { ArchivePassphraseError, captureVideoThumbnail, openPermanentMedia, type PermanentRecoveryMedia } from '../lib/recoverPermanentMedia';
 
 const archiveDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-const recoveryKeyLink = '/?recoverPassphrase=1#immortal';
+const recoveryKeyLink = '/recover#archive';
 const isVideo = (record: PermanentRecoveryMedia) => /^video\//i.test(record.contentType);
 const supportedMedia = /^(video\/(mp4|webm|ogg|quicktime)|image\/(jpeg|png|webp|gif|avif|bmp))$/i;
 
@@ -20,6 +20,7 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
   const [media, setMedia] = useState<{ source: string; thumbnail?: string }>();
   const [playing, setPlaying] = useState(false);
   const video = isVideo(record);
+  const managed = record.encryptionMetadata?.keyManagement === 'managed-v1';
 
   useEffect(() => () => {
     pending.current?.abort();
@@ -28,7 +29,7 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
   }, []);
 
   async function unlock(passphrase: string, useForSession: boolean) {
-    if (pending.current || !passphrase) return;
+    if (pending.current || (!managed && !passphrase)) return;
     setError('');
     setProgress(0);
     const controller = new AbortController();
@@ -60,6 +61,7 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (managed) { void unlock('', false); return; }
     const field = input.current;
     if (!field?.value) return;
     const passphrase = field.value;
@@ -77,9 +79,9 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
     </div>
   </>;
 
-  const useVault = vaultUnlocked && !askForOriginal;
+  const useVault = !managed && vaultUnlocked && !askForOriginal;
   return <form onSubmit={submit} className="space-y-3 border-t border-[#dfb260]/25 p-4">
-    {!useVault && <>
+    {!managed && !useVault && <>
       <label className="block text-sm text-[#fff2a8]" htmlFor={`passphrase-${record.id}`}>{vaultUnlocked ? 'Original passphrase for this file' : 'Vault passphrase'}</label>
       <input ref={input} id={`passphrase-${record.id}`} autoFocus required autoComplete="off" spellCheck={false} disabled={progress !== null}
         className="w-full rounded-lg border border-[#a181bd] bg-[#120b21] px-3 py-2 text-[#fff2a8]" type="password" />
@@ -164,7 +166,7 @@ export default function FamilyRecoveryView() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="permanent-media" className="font-cinzel text-xl font-bold text-[#fff2a8]">Archived photos and videos</h2>
-          <p className="mt-1 text-sm text-[#d0bddf]">Available previews come from your private vault. Use your vault passphrase once per tab to open Arweave copies that share it.</p>
+          <p className="mt-1 text-sm text-[#d0bddf]">Open previews from your private vault. New archives saved with Aeterna recovery open while you’re signed in.</p>
         </div>
         {vaultUnlocked && typeof library === 'object' && <button type="button" className="gold-beveled-btn flex items-center gap-2 px-3 py-2 text-sm" onClick={() => {
           clearArchiveMasterPassphrase();

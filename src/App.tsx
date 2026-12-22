@@ -261,6 +261,11 @@ export default function App() {
 
   // Handle URL route or hash navigation for login/signup
   useEffect(() => {
+    const oldResetToken = new URLSearchParams(window.location.search).get('resetToken');
+    if (oldResetToken && /^[A-Za-z0-9_-]{43}$/.test(oldResetToken)) {
+      window.location.replace(`/recover#legacy=${oldResetToken}`);
+      return;
+    }
     const handleUrlRoute = () => {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
