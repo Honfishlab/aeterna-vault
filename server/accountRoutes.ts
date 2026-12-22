@@ -1,6 +1,7 @@
 import { authenticatedUser, hashPassword, validPassword, verifyPassword } from "./auth";
 import { execute, query } from "./db";
 import { consumeAccountToken, issueAccountToken, rateLimit, sendAccountEmail, tokenHash } from "./security";
+import { vaultOrigin } from "./vaultSecurityHttp";
 
 const headers = { "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'", "X-Content-Type-Options": "nosniff" };
 const json = (data: unknown, status = 200, cookie?: string) => Response.json(data, { status, headers: cookie ? { ...headers, "Set-Cookie": cookie } : headers });
@@ -66,8 +67,12 @@ export async function accountPost(route: string, request: Request, body: any): P
     await execute("DELETE FROM sessions WHERE user_id=$1", [user.id]);
     return json({ success: true,recoveryDays: 30 },200,clearCookie);
   }
+  const origin = vaultOrigin(request);
+  if (!origin) return json({ error: "Verification email is temporarily unavailable." },503);
   const token = await issueAccountToken(user.id,"verify_email",24);
-  const sent = await sendAccountEmail(user.email,"Verify your Aeterna Vault email","Verify your email: " + new URL(request.url).origin + "/?verifyToken=" + encodeURIComponent(token));
+  const verificationUrl = new URL("/", origin);
+  verificationUrl.searchParams.set("verifyToken", token);
+  const sent = await sendAccountEmail(user.email,"Verify your Aeterna Vault email","Verify your email: " + verificationUrl.href);
   await execute("INSERT INTO audit_events(user_id,event_type,entity_type,metadata) VALUES($1,$2,$3,$4::jsonb)", [user.id,"account.verification_requested","user",JSON.stringify({ sent })]);
   return json({ success: true,sent,message: sent ? "Verification email sent." : "Email delivery requires RESEND_API_KEY and EMAIL_FROM." });
 }
