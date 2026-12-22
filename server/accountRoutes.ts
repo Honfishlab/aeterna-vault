@@ -70,8 +70,8 @@ export async function accountPost(route: string, request: Request, body: any): P
   const origin = vaultOrigin(request);
   if (!origin) return json({ error: "Verification email is temporarily unavailable." },503);
   const token = await issueAccountToken(user.id,"verify_email",24);
-  const verificationUrl = new URL("/", origin);
-  verificationUrl.searchParams.set("verifyToken", token);
+  const verificationUrl = new URL("/verify-email", origin);
+  verificationUrl.hash = new URLSearchParams({ token }).toString();
   const sent = await sendAccountEmail(user.email,"Verify your Aeterna Vault email","Verify your email: " + verificationUrl.href);
   await execute("INSERT INTO audit_events(user_id,event_type,entity_type,metadata) VALUES($1,$2,$3,$4::jsonb)", [user.id,"account.verification_requested","user",JSON.stringify({ sent })]);
   return json({ success: true,sent,message: sent ? "Verification email sent." : "Email delivery requires RESEND_API_KEY and EMAIL_FROM." });
