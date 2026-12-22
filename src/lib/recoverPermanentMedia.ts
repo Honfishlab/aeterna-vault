@@ -1,6 +1,6 @@
 import { decryptArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES } from './permanentArchive';
 
-export interface PermanentRecoveryVideo {
+export interface PermanentRecoveryMedia {
   id: string;
   name: string;
   createdAt: string;
@@ -8,6 +8,8 @@ export interface PermanentRecoveryVideo {
   sizeBytes: number | string;
   transactionId: string;
   payloadHash: string;
+  privateMediaId?: string | null;
+  hasPrivateThumbnail?: boolean;
   encryptionMetadata: {
     salt: string;
     iv: string;
@@ -45,7 +47,11 @@ async function verifiedCipher(url: string, size: number, hash: string, signal: A
   return bytes.buffer;
 }
 
-export async function openPermanentVideo(record: PermanentRecoveryVideo, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+export class ArchivePassphraseError extends Error {
+  constructor() { super('Enter the original passphrase for this archive.'); }
+}
+
+export async function openPermanentMedia(record: PermanentRecoveryMedia, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void) {
   const size = Number(record.sizeBytes);
   if (!/^[A-Za-z0-9_-]{43}$/.test(record.transactionId) || !/^[a-f\d]{64}$/i.test(record.payloadHash) ||
       !Number.isSafeInteger(size) || size <= 16 || size > MAX_PERMANENT_ARCHIVE_BYTES + 32) {
@@ -63,7 +69,7 @@ export async function openPermanentVideo(record: PermanentRecoveryVideo, passphr
       signal.throwIfAborted();
     }
   }
-  if (!cipher) throw new Error('The video could not be verified from Arweave. Try again in a moment.');
+  if (!cipher) throw new Error('This file could not be verified from Arweave. Try again in a moment.');
   signal.throwIfAborted();
   try {
     const plain = await decryptArchiveCipher(cipher, record.encryptionMetadata, passphrase);
@@ -71,7 +77,7 @@ export async function openPermanentVideo(record: PermanentRecoveryVideo, passphr
     return new Blob([plain], { type: record.contentType });
   } catch {
     signal.throwIfAborted();
-    throw new Error('This passphrase could not unlock the video. Use the original archival passphrase.');
+    throw new ArchivePassphraseError();
   }
 }
 

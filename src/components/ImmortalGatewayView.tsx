@@ -82,6 +82,9 @@ export const ImmortalGatewayView: React.FC<ImmortalGatewayViewProps> = () => {
   const [bulkProgress, setBulkProgress] = useState({current:0,total:0,item:"",percent:0});
   const [estimatedCost, setEstimatedCost] = useState("");
   const [activity,setActivity]=useState<SecurityActivityItem[]>(()=>getSecurityActivity());
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('recoverPassphrase') === '1') setActivePanel('security');
+  }, []);
   useEffect(()=>{const refresh=()=>setActivity(getSecurityActivity());window.addEventListener('aeterna:security-activity',refresh);return()=>window.removeEventListener('aeterna:security-activity',refresh);},[]);
 
   const load = useCallback(async () => {
