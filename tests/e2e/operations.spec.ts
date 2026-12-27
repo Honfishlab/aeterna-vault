@@ -13,14 +13,18 @@ test.beforeEach(async ({ page }) => {
 test("uses task-focused desktop navigation and an accessible mobile bottom bar", async ({ page }) => {
   await page.setViewportSize({width:1440,height:900});
   await page.goto("/#storage");
-  await expect(page.getByRole("navigation",{name:"Primary navigation"})).toBeVisible();
-  await expect(page.locator("#nav-link-dashboard")).toContainText("Home");
-  await expect(page.locator("#nav-link-search")).toContainText("Memories");
-  await expect(page.locator("#nav-link-inheritance")).toContainText("Family Access");
+  const desktop = page.getByRole("navigation",{name:"Primary navigation"});
+  await expect(desktop.getByRole("button")).toHaveText(["My Archivist","My Collections","Family","My Account"]);
+  await page.getByText("More",{exact:true}).click();
+  await expect(page.getByRole("link",{name:"Family Recovery",exact:true})).toHaveAttribute("href","/family-recovery");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("link",{name:"Family Recovery",exact:true})).toBeHidden();
   await page.setViewportSize({width:390,height:844});
-  await expect(page.getByRole("navigation",{name:"Mobile navigation"})).toBeVisible();
-  await expect(page.getByRole("button",{name:"Add memory"})).toBeVisible();
-  await expect(page.getByRole("button",{name:"More"})).toBeVisible();
+  const mobile = page.getByRole("navigation",{name:"Mobile navigation"});
+  await expect(mobile.getByRole("button")).toHaveText(["My Archivist","My Collections","Family","My Account"]);
+  await mobile.getByRole("button",{name:"Family",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Family",exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Open Family Recovery",exact:true})).toHaveAttribute("href","/family-recovery");
 });
 
 test("defaults new uploads to account recovery and keeps an independent passphrase option", async ({ page }) => {
@@ -67,8 +71,7 @@ test("does not overwrite the server vault before hydration completes", async ({ 
   await page.waitForTimeout(1200);
   expect(syncBodies).toHaveLength(0);
   await expect(page.getByText("Preserved server memory")).toBeVisible({timeout:5000});
-  await page.waitForTimeout(1200);
-  expect(syncBodies.length).toBeGreaterThan(0);
+  await expect.poll(() => syncBodies.length).toBeGreaterThan(0);
   expect(syncBodies.every(body => body.memories?.some((item:any) => item.id === "preserved-1"))).toBe(true);
 });
 
@@ -79,7 +82,8 @@ test("shows real Arweave archive metrics on the dashboard", async ({ page }) => 
     arweave:{jobCount:5,confirmed:3,pending:1,failed:1,confirmedBytes:7340032,pendingBytes:2097152,categories:[{type:"photo",count:2,bytes:4194304},{type:"video",count:1,bytes:3145728}]}
   }) }));
   await page.goto("/#storage");
-  await page.locator("#nav-link-dashboard").click();
+  await page.getByText("More",{exact:true}).click();
+  await page.getByRole("button",{name:"Vault overview",exact:true}).click();
   await page.getByText("Advanced storage details").click();
   await expect(page.getByRole("heading",{name:"Permanent Archive Details"})).toBeVisible();
   await expect(page.getByText("7 MB",{exact:true}).first()).toBeVisible();
@@ -180,6 +184,7 @@ test("Immortal Gateway uses verified archive jobs and gates controls", async ({ 
   await page.route("**/api/arweave/collection/publish", async route => { expect(route.request().postDataJSON()).toMatchObject({acknowledgePermanent:true,albumName:"Family Album"}); published=true; await route.fulfill({contentType:"application/json",body:JSON.stringify({success:true,transactionId:"viewerTx123"})}); });
   await page.route("**/api/arweave/archive/verify/archive-real-1", route => route.fulfill({contentType:"application/json",body:JSON.stringify({verified:true,hash:job.payloadHash,size:2048,gateways:[{gateway:"https://arweave.net",verified:true,status:200,hash:job.payloadHash,size:2048},{gateway:"https://secondary.example",verified:true,status:200,hash:job.payloadHash,size:2048}]})}));
   await page.goto("/#search");
+  await page.getByText("More",{exact:true}).click();
   await page.getByRole("button",{name:"Vault Security"}).click();
   await expect(page.getByRole("heading",{name:"Vault Security"})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Keep your vault recoverable"})).toBeVisible();

@@ -667,7 +667,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             Vault
           </span>
           <span>/</span>
-          <span className="text-[#C8B1E4]">Memories</span>
+          <button type="button" onClick={() => onSelectView('collections')} className="text-[#C8B1E4] hover:text-[#FFF2A8]">My Collections</button>
           <span>/</span>
           <span className="text-[#FFF2A8]">
             {activeQuery ? `Search: "${activeQuery}"` : currentActiveAlbum ? currentActiveAlbum.albumName : memorySection === 'albums' ? 'Albums' : 'All memories'}
@@ -743,7 +743,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               className="flex items-center space-x-1.5 gold-filled-btn px-5 py-2.5 rounded-2xl text-xs cursor-pointer shadow-md"
             >
               <Plus className="w-4 h-4" />
-              <span>Add memories</span>
+              <span>Add memory</span>
             </button>
           </div>
         </div>
