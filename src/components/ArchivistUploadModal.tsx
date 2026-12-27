@@ -4,7 +4,6 @@ import { uploadMediaFile } from '../lib/mediaUpload';
 import type { MemoryItem } from '../types';
 
 interface ArchivistUploadModalProps {
-  isOpen: boolean;
   onClose: () => void;
   onImported: (items: MemoryItem[]) => void;
 }
@@ -30,7 +29,7 @@ function uploadableFile(file: File) {
   return type ? new File([file], file.name, { type, lastModified: file.lastModified }) : null;
 }
 
-export function ArchivistUploadModal({ isOpen, onClose, onImported }: ArchivistUploadModalProps) {
+export function ArchivistUploadModal({ onClose, onImported }: ArchivistUploadModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
@@ -41,17 +40,9 @@ export function ArchivistUploadModal({ isOpen, onClose, onImported }: ArchivistU
   const [progress, setProgress] = useState<{ name: string; index: number; total: number; percent: number } | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      folderPicker.current?.setAttribute('webkitdirectory', '');
-      if (dialog.current && !dialog.current.open) dialog.current.showModal();
-    } else {
-      dialog.current?.close();
-      setFiles([]);
-      setRejected(0);
-      setErrors([]);
-      setUploaded(0);
-    }
-  }, [isOpen]);
+    folderPicker.current?.setAttribute('webkitdirectory', '');
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
 
   function select(selection: FileList) {
     if (progress) return;

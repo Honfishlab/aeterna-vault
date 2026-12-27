@@ -718,11 +718,10 @@ export default function App() {
       </Suspense>
 
       {/* Global Modals */}
-      <ArchivistUploadModal
-        isOpen={archivistUploadOpen}
+      {archivistUploadOpen && <ArchivistUploadModal
         onClose={() => { setArchivistUploadOpen(false); refreshArchivistSources(); }}
         onImported={addImportedMemories}
-      />
+      />}
       <CloudImportModal
         isOpen={archivistCloudOpen}
         onClose={() => setArchivistCloudOpen(false)}
