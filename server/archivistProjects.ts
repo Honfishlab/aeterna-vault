@@ -1,6 +1,6 @@
 import type { ArchivistGroup, ArchivistProject, ArchivistProjectSummary, ArchivistProposal } from '../src/lib/archivistTypes';
 import { authenticatedUser } from './auth';
-import { analyzeArchivistSources } from './archivistAnalysis';
+import { analyzeArchivistSources, archivistAiAvailable } from './archivistAnalysis';
 import { archivistSourceOverview, archivistSources, textField } from './archivistSources';
 import { databaseError, query } from './db';
 import { rateLimit } from './security';
@@ -196,7 +196,7 @@ export async function GET(request: Request) {
       query<ProjectRow>('SELECT ' + SUMMARY + ' FROM archivist_projects WHERE user_id = $1 ORDER BY updated_at DESC, id',[user.id]),
       archivistSourceOverview(user.id),
     ]);
-    return securityJson({projects:rows.map(present),...source});
+    return securityJson({projects:rows.map(present),...source, aiAvailable:archivistAiAvailable()});
   } catch (error) {
     return securityJson(databaseError(error),503);
   }

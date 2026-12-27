@@ -99,10 +99,11 @@ function MediaPreview({ item, onClose }: { item: Item; onClose: () => void }) {
   </dialog>;
 }
 
-function ProjectBriefForm({ plan, sourceCount, sourceAlbums, busy, onSave, onAnalyze, onOpenImports, onAddFiles, onRefresh }: {
+function ProjectBriefForm({ plan, sourceCount, sourceAlbums, aiAvailable, busy, onSave, onAnalyze, onOpenImports, onAddFiles, onRefresh }: {
   plan?: Plan;
   sourceCount: number;
   sourceAlbums: SourceAlbum[];
+  aiAvailable: boolean | null;
   busy: boolean;
   onSave: (plan: Plan) => Promise<void>;
   onAnalyze: (plan: Plan) => Promise<void>;
@@ -127,10 +128,11 @@ function ProjectBriefForm({ plan, sourceCount, sourceAlbums, busy, onSave, onAna
       <label className="grid gap-2 text-sm font-semibold text-[#f7e5d3]">What would you like the Archivist to do?
         <textarea value={form.brief} onChange={event => setForm({ ...form, brief: event.target.value })} placeholder="Group our family photos into albums, with short captions and titles we can review." required maxLength={2400} rows={3} className={field} />
       </label>
-      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#d6ad70]/20 bg-[#110b1e] px-4 py-3 text-sm">
+      {aiAvailable && <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#d6ad70]/20 bg-[#110b1e] px-4 py-3 text-sm">
         <input className="mt-1 h-4 w-4 accent-[#f1d188]" type="checkbox" checked={form.useAi} onChange={event => setForm({ ...form, useAi: event.target.checked })} />
         <span><strong className="text-[#f7e5d3]">Use AI to suggest titles and captions</strong><span className="mt-1 block text-[#dbcae7]">Gemini may receive the project brief, selected titles, captions, dates and small representative previews. Your original files stay in your vault.</span></span>
-      </label>
+      </label>}
+      {aiAvailable === false && <p className="text-sm text-[#dbcae7]">AI captions are currently unavailable. The Archivist can still group items using dates and existing albums.</p>}
     </div>
     {plan && <div className="mt-5 grid gap-3 rounded-xl border border-[#d6ad70]/25 p-4">
       <div>
@@ -272,6 +274,7 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
   const [projects, setProjects] = useState<ArchivistProjectSummary[]>([]);
   const [sourceCount, setSourceCount] = useState(0);
   const [sourceAlbums, setSourceAlbums] = useState<SourceAlbum[]>([]);
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [selected, setSelected] = useState<string | null | undefined>();
   const [project, setProject] = useState<ArchivistProject>();
   const [busy, setBusy] = useState(false);
@@ -286,11 +289,12 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
 
   useEffect(() => {
     const controller = new AbortController();
-    archivistRequest<{ projects: ArchivistProjectSummary[]; sourceCount: number; sourceAlbums?: SourceAlbum[] }>(undefined, undefined, controller.signal).then(result => {
+    archivistRequest<{ projects: ArchivistProjectSummary[]; sourceCount: number; sourceAlbums?: SourceAlbum[]; aiAvailable?: boolean }>(undefined, undefined, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setProjects(result.projects);
       setSourceCount(result.sourceCount);
       setSourceAlbums(result.sourceAlbums || []);
+      setAiAvailable(result.aiAvailable === true);
       const requested = new URLSearchParams(window.location.search).get('archivistProject');
       setSelected(current => current === undefined ? (result.projects.find(item => item.id === requested) || result.projects[0])?.id ?? null : current);
     }).catch(reason => { if (!controller.signal.aborted) setError(reason.message); }).finally(() => {
@@ -394,8 +398,8 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
       </nav>}
       <div className="min-w-0">
         {(listLoading && selected === undefined) || (selected && !matching && detailLoading) ? <p className={`${panel} p-6 text-[#eadcf1]`} role="status"><Loader2 size={17} className="mr-2 inline animate-spin" aria-hidden="true" /> Loading your projects…</p> : null}
-        {selected === null && <ProjectBriefForm busy={busy} sourceCount={sourceCount} sourceAlbums={sourceAlbums} onSave={savePlan} onAnalyze={analyze} onAddFiles={onAddFiles} onOpenImports={onOpenImports} onRefresh={() => setListVersion(version => version + 1)} />}
-        {status === 'draft' && matching && <div key={matching.id}><ProjectBriefForm plan={matching} busy={busy} sourceCount={sourceCount} sourceAlbums={sourceAlbums} onSave={savePlan} onAnalyze={analyze} onAddFiles={onAddFiles} onOpenImports={onOpenImports} onRefresh={() => setListVersion(version => version + 1)} /></div>}
+        {selected === null && <ProjectBriefForm busy={busy} sourceCount={sourceCount} sourceAlbums={sourceAlbums} aiAvailable={aiAvailable} onSave={savePlan} onAnalyze={analyze} onAddFiles={onAddFiles} onOpenImports={onOpenImports} onRefresh={() => setListVersion(version => version + 1)} />}
+        {status === 'draft' && matching && <div key={matching.id}><ProjectBriefForm plan={matching} busy={busy} sourceCount={sourceCount} sourceAlbums={sourceAlbums} aiAvailable={aiAvailable} onSave={savePlan} onAnalyze={analyze} onAddFiles={onAddFiles} onOpenImports={onOpenImports} onRefresh={() => setListVersion(version => version + 1)} /></div>}
         {(status === 'analyzing' || (status === 'draft' && busy)) && <div className={`${panel} mt-3 flex items-center gap-3 p-5 text-sm text-[#f3e1f5]`} role="status"><Loader2 size={18} className="shrink-0 animate-spin text-[#f3d797]" aria-hidden="true" />{status === 'analyzing' ? 'The Archivist is preparing your album suggestions.' : 'Working on your project…'}</div>}
         {status === 'review' && matching?.proposal && <section className={`${panel} p-5 sm:p-7`}>
           <h2 className="break-words text-2xl font-semibold text-[#f7e3b7]">Review {matching.title}</h2>

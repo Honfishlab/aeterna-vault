@@ -122,9 +122,18 @@ async function thumbnail(key: string): Promise<ModelImage | null> {
   }
 }
 
+function configuredGeminiKey() {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return key === 'MY_GEMINI_API_KEY' ? undefined : key;
+}
+
+export function archivistAiAvailable() {
+  return Boolean(configuredGeminiKey());
+}
+
 async function suggestAlbums(groups: ArchivistGroup[], sources: ArchivistSource[], brief: string): Promise<boolean> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return false;
+  const apiKey = configuredGeminiKey();
+  if (!apiKey) return false;
   const prioritized = [...groups].sort((a, b) => Number(b.needsReview) - Number(a.needsReview) || b.items.length - a.items.length).slice(0, MAX_AI_ALBUMS);
   const sourceIndex = new Map(sources.map(source => [source.id, source]));
   let originalsToReduce = 0;
