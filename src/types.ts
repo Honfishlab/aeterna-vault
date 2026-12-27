@@ -1,4 +1,7 @@
 export type ViewMode = 
+  | 'archivist'
+  | 'collections'
+  | 'family'
   | 'dashboard' 
   | 'landing' 
   | 'pricing' 

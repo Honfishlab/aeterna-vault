@@ -4,6 +4,9 @@ import { INITIAL_MEMORIES, INITIAL_LETTERS, INITIAL_MEMORIALS, INITIAL_HEIRS, IN
 import { setVaultItem, getVaultItem, removeVaultItem, safeSetLocalStorage } from './lib/storage';
 import { clearArchiveMasterPassphrase } from './lib/archiveMasterSession';
 import { Navbar } from './components/Navbar';
+import { ArchivistUploadModal } from './components/ArchivistUploadModal';
+import { BackgroundImportProgress } from './components/BackgroundImportProgress';
+import { CloudImportModal, type ImportedCloudMedia } from './components/CloudImportModal';
 import { UploadModal } from './components/UploadModal';
 import { VideoRecorderModal } from './components/VideoRecorderModal';
 import { WalletModal } from './components/WalletModal';
@@ -30,10 +33,18 @@ const ImportHistoryView = lazyNamed(() => import('./components/ImportHistoryView
 const RecycleBinView = lazyNamed(() => import('./components/RecycleBinView'), 'RecycleBinView');
 const StorageManagementView = lazyNamed(() => import('./components/StorageManagementView'), 'StorageManagementView');
 const AccountManagementView = lazyNamed(() => import('./components/AccountManagementView'), 'AccountManagementView');
+const ArchivistServiceView = lazyNamed(() => import('./components/ArchivistServiceView'), 'ArchivistServiceView');
+const ArchivistCollections = lazyNamed(() => import('./components/ArchivistDestinations'), 'ArchivistCollections');
+const ArchivistFamily = lazyNamed(() => import('./components/ArchivistDestinations'), 'ArchivistFamily');
+
+const viewRoutes: ReadonlySet<string> = new Set<ViewMode>([
+  'landing', 'archivist', 'collections', 'family', 'dashboard', 'imports', 'account',
+  'storage', 'recycle', 'search', 'audit', 'immortal', 'inheritance', 'legacy',
+  'memorials', 'locker', 'pricing', 'empty',
+]);
 
 export default function App() {
   const [currentView, setCurrentView] = useState<ViewMode>('landing');
-  useEffect(() => { const requested = window.location.hash.replace('#', '') as ViewMode; if (['dashboard','imports','account','storage','recycle','search','audit','immortal','inheritance','legacy','memorials','locker','pricing','empty'].includes(requested)) setCurrentView(requested); }, []);
   const [searchQuery, setSearchQuery] = useState('');
   
   // User Authentication State
@@ -54,8 +65,15 @@ export default function App() {
       .then(result => {
         if (!result) return;
         setCurrentUser(result.user || null);
-        if (result.user) localStorage.setItem("aeterna_user_profile", JSON.stringify(result.user));
-        else localStorage.removeItem("aeterna_user_profile");
+        if (result.user) {
+          localStorage.setItem("aeterna_user_profile", JSON.stringify(result.user));
+          if (!window.location.hash && window.location.pathname === '/') {
+            const url = new URL(window.location.href);
+            url.hash = 'archivist';
+            window.history.replaceState(window.history.state, '', url);
+            setCurrentView('archivist');
+          }
+        } else localStorage.removeItem("aeterna_user_profile");
       })
       .catch(() => undefined);
   }, []);
@@ -229,6 +247,10 @@ export default function App() {
 
   // Modal Visibility
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [archivistUploadOpen, setArchivistUploadOpen] = useState(false);
+  const [archivistCloudOpen, setArchivistCloudOpen] = useState(false);
+  const [monitorArchivistImports, setMonitorArchivistImports] = useState(false);
+  const [archivistSourcesVersion, setArchivistSourcesVersion] = useState(0);
   const [videoRecorderOpen, setVideoRecorderOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [conciergeModalOpen, setConciergeModalOpen] = useState(false);
@@ -259,7 +281,20 @@ export default function App() {
     }
   };
 
-  // Handle URL route or hash navigation for login/signup
+  function selectView(view: ViewMode) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('archivistProject');
+    url.hash = view;
+    if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url);
+    setCurrentView(view);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function openAuth(mode: 'signin' | 'signup' = 'signin') {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }
+
   useEffect(() => {
     const oldResetToken = new URLSearchParams(window.location.search).get('resetToken');
     if (oldResetToken && /^[A-Za-z0-9_-]{43}$/.test(oldResetToken)) {
@@ -267,25 +302,36 @@ export default function App() {
       return;
     }
     const handleUrlRoute = () => {
-      const path = window.location.pathname.toLowerCase();
-      const hash = window.location.hash.toLowerCase();
-      if (path.includes('/login') || hash.includes('login')) {
-        setAuthModalMode('signin');
-        setAuthModalOpen(true);
-      } else if (path.includes('/signup') || hash.includes('signup')) {
-        setAuthModalMode('signup');
-        setAuthModalOpen(true);
+      const route = window.location.hash.slice(1).toLowerCase() || window.location.pathname.slice(1).toLowerCase();
+      if (route === 'login' || route === 'signup') {
+        openAuth(route === 'login' ? 'signin' : 'signup');
+      } else if (viewRoutes.has(route)) {
+        setAuthModalOpen(false);
+        setCurrentView(route as ViewMode);
+      } else if (!route) {
+        setAuthModalOpen(false);
+        setCurrentView('landing');
       }
     };
 
     handleUrlRoute();
     window.addEventListener('popstate', handleUrlRoute);
-    return () => window.removeEventListener('popstate', handleUrlRoute);
+    window.addEventListener('hashchange', handleUrlRoute);
+    return () => {
+      window.removeEventListener('popstate', handleUrlRoute);
+      window.removeEventListener('hashchange', handleUrlRoute);
+    };
   }, []);
 
   // Sync user profile to localStorage
   const handleSignIn = (user: UserProfile) => {
     setCurrentUser(user);
+    if (currentView === 'landing' || ['#login', '#signup'].includes(window.location.hash)) {
+      const url = new URL(window.location.href);
+      url.hash = 'archivist';
+      window.history.replaceState(window.history.state, '', url);
+      setCurrentView('archivist');
+    }
     try {
       localStorage.setItem('aeterna_user_profile', JSON.stringify(user));
     } catch (e) {
@@ -296,7 +342,10 @@ export default function App() {
   const handleSignOut = () => {
     clearArchiveMasterPassphrase();
     setCurrentUser(null);
-    setCurrentView('landing');
+    setArchivistUploadOpen(false);
+    setArchivistCloudOpen(false);
+    setMonitorArchivistImports(false);
+    selectView('landing');
     try {
       localStorage.removeItem('aeterna_user_profile');
     } catch (e) {
@@ -304,11 +353,60 @@ export default function App() {
     }
   };
 
-  // Handlers
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setCurrentView('search');
-  };
+  function openArchivistImport() {
+    if (!currentUser) {
+      openAuth();
+      return;
+    }
+    setMonitorArchivistImports(true);
+    setArchivistCloudOpen(true);
+  }
+
+  function refreshArchivistSources() {
+    setArchivistSourcesVersion(version => version + 1);
+  }
+
+  function addImportedMemories(incoming: MemoryItem[]) {
+    if (!incoming.length) return;
+    setMemories(previous => {
+      const mediaIds = new Set(previous.map(item => item.mediaId));
+      const updated = [
+        ...incoming.filter(item => !(item.mediaId && mediaIds.has(item.mediaId))),
+        ...previous,
+      ];
+      void setVaultItem('aeterna_memories', updated);
+      return updated;
+    });
+  }
+
+  function handleArchivistCloudMedia(items: ImportedCloudMedia[]) {
+    if (!items.length) return;
+    const imported: MemoryItem[] = items.map(item => {
+      const isVideo = item.mimeType.startsWith('video/');
+      const isPhoto = item.mimeType.startsWith('image/');
+      return {
+        id: `cloud-${item.mediaId}`,
+        mediaId: item.mediaId,
+        title: item.name,
+        date: item.createdTime?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+        sourceCreatedAt: item.createdTime || undefined,
+        sourceProvider: item.sourceProvider || undefined,
+        description: '',
+        category: 'Family',
+        imageUrl: isPhoto ? item.mediaUrl : undefined,
+        videoUrl: isVideo ? item.mediaUrl : undefined,
+        thumbnailUrl: item.thumbnailUrl || undefined,
+        mediaType: isPhoto ? 'photo' : isVideo ? 'video' : 'document',
+        albumName: item.albumName || undefined,
+        fileSizeBytes: item.size,
+        encryptionLevel: 'Standard',
+        visibility: 'private',
+        tags: [],
+      };
+    });
+    addImportedMemories(imported);
+    refreshArchivistSources();
+  }
 
   const handleAddMemory = (newMemories: MemoryItem | MemoryItem[]) => {
     const itemsToAdd = Array.isArray(newMemories) ? newMemories : [newMemories];
@@ -447,27 +545,17 @@ export default function App() {
   };
 
   return (
-    <NotificationProvider onViewAuditLog={() => setCurrentView('audit')}>
-      <div className="min-h-screen text-[#E8DDF5] font-sans antialiased selection:bg-[#DFB260] selection:text-[#120B21] pb-12 relative">
+    <NotificationProvider onViewAuditLog={() => selectView('audit')}>
+      <div className="relative min-h-screen pb-24 font-sans text-[#E8DDF5] antialiased selection:bg-[#DFB260] selection:text-[#120B21] md:pb-12">
       
       {/* Top Header Navigation (hidden on landing page for clean full-screen experience) */}
       {currentView !== 'landing' && (
         <Navbar
           currentView={currentView}
-          onSelectView={(view) => {
-            setCurrentView(view);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          walletState={walletState}
+          onSelectView={selectView}
           onOpenWallet={() => setWalletModalOpen(true)}
-          onOpenUpload={() => setUploadModalOpen(true)}
-          onOpenVideoRecorder={() => setVideoRecorderOpen(true)}
-          onOpenExportModal={() => setExportModalOpen(true)}
           currentUser={currentUser}
-          onOpenAuth={() => setAuthModalOpen(true)}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          onSearchSubmit={handleSearchSubmit}
+          onOpenAuth={() => openAuth()}
         />
       )}
 
@@ -475,34 +563,39 @@ export default function App() {
       <Suspense fallback={<div role="status" className="min-h-[40vh] px-6 py-16 text-center text-sm text-[#C8B1E4]">Opening vault…</div>}>
       {currentView === 'landing' ? (
         <div className="w-full min-h-screen">
-          <LandingView
-            onSelectView={setCurrentView}
-            onOpenUpload={() => setUploadModalOpen(true)}
-            onOpenAuth={(mode) => {
-              setAuthModalMode(mode || 'signin');
-              setAuthModalOpen(true);
-            }}
-            onSignInAsDemo={() => {
-              handleSignIn({
-                id: 'usr_demo_guest',
-                name: 'Demo Owner',
-                email: 'demo@aeterna.local',
-                role: 'Vault Owner',
-                authMethod: 'Email & Passcode',
-                walletAddress: '0x71C92a4f9a72b0c3d4E691',
-                signedInAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                securityLevel: 'Quantum-Proof AES-GCM'
-              });
-              setCurrentView('dashboard');
-            }}
-            currentUser={currentUser}
-          />
+          <LandingView currentUser={currentUser} />
         </div>
       ) : (
         <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8 lg:pt-8">
+          {currentUser && monitorArchivistImports && (
+            <div hidden={currentView !== 'archivist'}>
+              <BackgroundImportProgress onImported={handleArchivistCloudMedia} />
+            </div>
+          )}
+          {currentView === 'archivist' && (
+            <ArchivistServiceView
+              user={currentUser}
+              onSignIn={() => openAuth()}
+              onOpenCollections={() => selectView('collections')}
+              onOpenImports={openArchivistImport}
+              onAddFiles={() => currentUser ? setArchivistUploadOpen(true) : openAuth()}
+              sourcesVersion={archivistSourcesVersion}
+            />
+          )}
+          {currentView === 'collections' && (
+            <ArchivistCollections
+              userId={currentUser?.id ?? null}
+              onOpenArchivist={() => selectView('archivist')}
+              onOpenMemories={() => { setSearchQuery(''); selectView('search'); }}
+              onSignIn={() => openAuth()}
+            />
+          )}
+          {currentView === 'family' && (
+            <ArchivistFamily signedIn={Boolean(currentUser)} onSelectView={selectView} onSignIn={() => openAuth()} />
+          )}
           {currentView === 'dashboard' && (
             <DashboardView
-              onSelectView={setCurrentView}
+              onSelectView={selectView}
               onOpenUpload={() => setUploadModalOpen(true)}
               onOpenVideoRecorder={() => setVideoRecorderOpen(true)}
               onOpenConcierge={() => setConciergeModalOpen(true)}
@@ -517,14 +610,14 @@ export default function App() {
 
         {currentView === 'pricing' && (
           <PricingView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             onOpenUpload={() => setUploadModalOpen(true)}
           />
         )}
 
         {currentView === 'legacy' && (
           <LegacyView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             letters={letters}
             onAddLetter={handleAddLetter}
             onDeleteLetter={handleDeleteLetter}
@@ -535,7 +628,7 @@ export default function App() {
 
         {currentView === 'search' && (
           <SearchView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             memories={memories}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
@@ -548,14 +641,14 @@ export default function App() {
 
         {currentView === 'empty' && (
           <EmptyView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             onOpenUpload={() => setUploadModalOpen(true)}
           />
         )}
 
         {currentView === 'memorials' && (
           <MemorialsView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             memorials={memorials}
             memories={memories}
             onToggleCandle={handleToggleCandle}
@@ -569,7 +662,7 @@ export default function App() {
 
         {currentView === 'locker' && (
           <LockerView
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             onOpenGlobalUpload={() => setUploadModalOpen(true)}
             onOpenExportModal={() => setExportModalOpen(true)}
           />
@@ -585,7 +678,7 @@ export default function App() {
             onUpdateTriggerConfig={setTriggerConfig}
             memories={memories}
             letters={letters}
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
           />
         )}
 
@@ -594,23 +687,28 @@ export default function App() {
             memories={memories}
             letters={letters}
             heirs={heirs}
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
           />
         )}
 
-        {currentView === 'imports' && <ImportHistoryView onOpenAlbum={(album) => { setSearchQuery(album); setCurrentView('search'); }} />}
+        {currentView === 'imports' && <ImportHistoryView onOpenAlbum={(album) => { setSearchQuery(album); selectView('search'); }} />}
 
         {currentView === 'recycle' && <RecycleBinView onRestore={(items) => handleUpdateMemoriesList([...memories, ...items.filter(item => !memories.some(existing => existing.id === item.id))])} />}
 
-        {currentView === 'storage' && <StorageManagementView onOpenRecycle={() => setCurrentView('recycle')} />}
+        {currentView === 'storage' && <StorageManagementView onOpenRecycle={() => selectView('recycle')} />}
 
-        {currentView === 'account' && <AccountManagementView onSignedOut={handleSignOut} />}
+        {currentView === 'account' && (currentUser
+          ? <AccountManagementView onSignedOut={handleSignOut} />
+          : <section className="space-y-4">
+              <h1 className="font-cinzel text-3xl font-bold text-[#FFF2A8]">My Account</h1>
+              <button type="button" onClick={() => openAuth()} className="gold-filled-btn min-h-11 px-4 text-sm">Sign in to manage your account</button>
+            </section>)}
 
         {currentView === 'audit' && (
           <AuditView
             memories={memories}
             letters={letters}
-            onSelectView={setCurrentView}
+            onSelectView={selectView}
             onOpenUpload={() => setUploadModalOpen(true)}
             onOpenExportModal={() => setExportModalOpen(true)}
           />
@@ -620,6 +718,17 @@ export default function App() {
       </Suspense>
 
       {/* Global Modals */}
+      <ArchivistUploadModal
+        isOpen={archivistUploadOpen}
+        onClose={() => { setArchivistUploadOpen(false); refreshArchivistSources(); }}
+        onImported={addImportedMemories}
+      />
+      <CloudImportModal
+        isOpen={archivistCloudOpen}
+        onClose={() => setArchivistCloudOpen(false)}
+        onImported={handleArchivistCloudMedia}
+        onGooglePhotosQueued={() => setArchivistCloudOpen(false)}
+      />
       <UploadModal
         isOpen={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
@@ -627,7 +736,7 @@ export default function App() {
         onOpenVideoRecorder={() => setVideoRecorderOpen(true)}
         onViewFiles={(albumName) => {
           setSearchQuery(albumName || '');
-          setCurrentView('search');
+          selectView('search');
         }}
       />
 
@@ -648,7 +757,7 @@ export default function App() {
         isOpen={conciergeModalOpen}
         onClose={() => setConciergeModalOpen(false)}
         currentUser={currentUser}
-        onSelectView={setCurrentView}
+        onSelectView={selectView}
         onOpenUpload={() => setUploadModalOpen(true)}
         onOpenWallet={() => setWalletModalOpen(true)}
         onClearDemoContent={handleClearDemoContent}
