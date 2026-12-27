@@ -85,7 +85,8 @@ function saved(row?: ProjectRow) {
   return row ? securityJson({project: present(row)}) : securityJson({error:'This project changed. Reload it before continuing.'},409);
 }
 
-async function analyze(request: Request, owner: string, project: ProjectRow) {
+async function analyze(request: Request, user: { id: string; email: string }, project: ProjectRow) {
+  const owner = user.id;
   if (project.status === 'analyzing') return securityJson({error:'The Archivist is already preparing this project.'},409);
   if (project.status === 'approved') return securityJson({error:'This collection has already been approved.'},409);
   if (!await rateLimit(request,'archivist-analysis:' + owner,10,60)) {
@@ -103,7 +104,11 @@ async function analyze(request: Request, owner: string, project: ProjectRow) {
     if (!items.length) return securityJson({error:project.sourceAlbum
       ? 'This album is empty. Choose another album or add memories before preparing this project.'
       : 'Add photos, videos or notes to your private vault before preparing this project.'},400);
-    const proposal = await analyzeArchivistSources(items, total, project.brief, project.useAi, Boolean(project.sourceAlbum));
+    const proposal = await analyzeArchivistSources(items, total, project.brief, {
+      ownerEmail: user.email,
+      useAi: project.useAi,
+      singleAlbum: Boolean(project.sourceAlbum),
+    });
     const [row] = await query<ProjectRow>(
       "UPDATE archivist_projects SET status = 'review', proposal = $4::jsonb, album_count = $5, item_count = $6,"
         + " analysis_started_at = NULL, updated_at = now(), version = version + 1 WHERE id = $1 AND user_id = $2 AND version = $3 AND status = 'analyzing' RETURNING " + DETAIL,
@@ -196,7 +201,7 @@ export async function GET(request: Request) {
       query<ProjectRow>('SELECT ' + SUMMARY + ' FROM archivist_projects WHERE user_id = $1 ORDER BY updated_at DESC, id',[user.id]),
       archivistSourceOverview(user.id),
     ]);
-    return securityJson({projects:rows.map(present),...source, aiAvailable:archivistAiAvailable()});
+    return securityJson({projects:rows.map(present),...source, aiAvailable:archivistAiAvailable(user.email)});
   } catch (error) {
     return securityJson(databaseError(error),503);
   }
@@ -224,7 +229,7 @@ export async function POST(request: Request) {
     const project = await detail(user.id,id);
     if (!project) return securityJson({error:'Project was not found.'},404);
     if (body.action === 'update') return await update(user.id,project,body);
-    if (body.action === 'analyze') return await analyze(request,user.id,project);
+    if (body.action === 'analyze') return await analyze(request,user,project);
     if (body.action === 'approve') return await approve(user.id,project,body);
     return securityJson({error:'Choose a valid project action.'},400);
   } catch (error) {

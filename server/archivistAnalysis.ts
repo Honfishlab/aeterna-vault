@@ -122,18 +122,26 @@ async function thumbnail(key: string): Promise<ModelImage | null> {
   }
 }
 
-function configuredGeminiKey() {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  return key === 'MY_GEMINI_API_KEY' ? undefined : key;
+function readGeminiKey(value: string | undefined) {
+  const key = value?.trim();
+  return key && key !== 'MY_GEMINI_API_KEY' ? key : undefined;
 }
 
-export function archivistAiAvailable() {
-  return Boolean(configuredGeminiKey());
+function configuredGeminiKey(ownerEmail: string) {
+  const scopedKey = readGeminiKey(process.env.ARCHIVIST_GEMINI_API_KEY);
+  if (!scopedKey) return readGeminiKey(process.env.GEMINI_API_KEY);
+
+  const allowsPrivateVaults = process.env.ARCHIVIST_GEMINI_ACCESS?.trim() === 'private';
+  const testEmail = process.env.ARCHIVIST_GEMINI_TEST_EMAIL?.trim().toLowerCase();
+  const isTestOwner = testEmail && testEmail === ownerEmail.trim().toLowerCase();
+  return allowsPrivateVaults || isTestOwner ? scopedKey : undefined;
 }
 
-async function suggestAlbums(groups: ArchivistGroup[], sources: ArchivistSource[], brief: string): Promise<boolean> {
-  const apiKey = configuredGeminiKey();
-  if (!apiKey) return false;
+export function archivistAiAvailable(ownerEmail: string) {
+  return Boolean(configuredGeminiKey(ownerEmail));
+}
+
+async function suggestAlbums(groups: ArchivistGroup[], sources: ArchivistSource[], brief: string, apiKey: string): Promise<boolean> {
   const prioritized = [...groups].sort((a, b) => Number(b.needsReview) - Number(a.needsReview) || b.items.length - a.items.length).slice(0, MAX_AI_ALBUMS);
   const sourceIndex = new Map(sources.map(source => [source.id, source]));
   let originalsToReduce = 0;
@@ -167,7 +175,7 @@ async function suggestAlbums(groups: ArchivistGroup[], sources: ArchivistSource[
   }));
   const parts = [{ text: JSON.stringify({ brief, albums: summary }) }, ...previews.flat()];
   try {
-    const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+    const model = process.env.ARCHIVIST_GEMINI_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.6-flash';
     const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
       method: 'POST',
       headers: {'Content-Type':'application/json', 'x-goog-api-key':apiKey},
@@ -214,9 +222,11 @@ async function suggestAlbums(groups: ArchivistGroup[], sources: ArchivistSource[
   }
 }
 
-export async function analyzeArchivistSources(sources: ArchivistSource[], sourceTotal: number, brief: string, useAi: boolean, singleAlbum = false): Promise<ArchivistProposal> {
+export async function analyzeArchivistSources(sources: ArchivistSource[], sourceTotal: number, brief: string, options: { ownerEmail: string; useAi: boolean; singleAlbum: boolean }): Promise<ArchivistProposal> {
+  const { ownerEmail, useAi, singleAlbum } = options;
   const { groups, possibleDuplicateCount } = groupSources(sources, singleAlbum);
-  const assisted = useAi && groups.length > 0 && await suggestAlbums(groups, sources, brief);
+  const apiKey = useAi && groups.length > 0 ? configuredGeminiKey(ownerEmail) : undefined;
+  const assisted = apiKey ? await suggestAlbums(groups, sources, brief, apiKey) : false;
   return {
     sourceCount: sources.length,
     sourceTotal,
