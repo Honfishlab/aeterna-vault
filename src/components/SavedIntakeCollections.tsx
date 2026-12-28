@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Download, FileText, Film, FolderHeart, Image, Music2, Trash2, X } from 'lucide-react';
 import { formatIntakeBytes } from '../lib/intakeDeviceFiles';
 import type { SavedCollectionDetail, SavedCollectionItem, SavedCollectionList, SavedCollectionSummary } from '../lib/savedCollections';
+import { CollectionArweaveQuote } from './CollectionArweaveQuote';
 
 const BASE = '/api/archivist/saved-collections';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -271,6 +272,7 @@ export function SavedIntakeCollection({ id,onBack,onDeleted }: {
                 </div>
               )}
             </section>
+            <div key={id}><CollectionArweaveQuote collectionApi={collectionApi(id)} /></div>
             <section aria-labelledby="saved-files-heading" className={panel} aria-busy={loading}>
               <h3 id="saved-files-heading" className="mb-4 break-words text-lg font-semibold text-[#FFF2CF]">{heading}</h3>
               {loading ? <p role="status" className="text-[#D8CCE8]">Opening files…</p>

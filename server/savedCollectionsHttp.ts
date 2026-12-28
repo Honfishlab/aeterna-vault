@@ -1,7 +1,10 @@
 import type { SavedCollectionItem, SavedCollectionSummary } from '../src/lib/savedCollections';
 import { authenticatedUser } from './auth';
+import { configuredQuoteFeeCap, estimateCollectionQuote, liveQuotePriceLookup, QuotePriceError, type QuoteFile } from './collectionQuote';
+import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
 import { query } from './db';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
+import { rateLimit } from './security';
 import { isVaultOrigin, securityJson } from './vaultSecurityHttp';
 
 const URL_PREFIX = '/api/archivist/saved-collections';
@@ -19,13 +22,14 @@ const visibleMedia = "m.user_id=$2 AND m.status='ready' AND m.deleted_at IS NULL
 function route(request: Request) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/$/,'');
-  if (path === URL_PREFIX) return { url, id: null, item: null, thumbnail: false };
+  if (path === URL_PREFIX) return { url, id: null, item: null, thumbnail: false, quote: false };
   if (!path.startsWith(URL_PREFIX + '/')) return null;
   const [id, section, item, type, ...extra] = path.slice(URL_PREFIX.length+1).split('/');
   if (!UUID.test(id) || extra.length) return null;
-  if (!section && !item && !type) return { url, id, item: null, thumbnail: false };
+  if (!section && !item && !type) return { url, id, item: null, thumbnail: false, quote: false };
+  if (section === 'arweave-quote' && !item && !type) return { url, id, item: null, thumbnail: false, quote: true };
   if (section !== 'items' || !UUID.test(item || '') || (type && type !== 'thumbnail')) return null;
-  return { url, id, item, thumbnail: type === 'thumbnail' };
+  return { url, id, item, thumbnail: type === 'thumbnail', quote: false };
 }
 
 const notFound = () => securityJson({error:'This saved collection or file is unavailable.'},404);
@@ -49,6 +53,55 @@ async function list(owner: string, url: URL) {
 }
 
 type ItemRow = Omit<SavedCollectionItem,'mediaUrl'|'thumbnailUrl'> & { available:boolean; thumbnail:boolean };
+
+type QuoteRow = {id:string;mediaId:string|null;sourceHash:string;path:string;size:number;available:boolean};
+const QUOTE_PRIORITY: Record<QuoteFile['status'],number> = {
+  alreadyPreserved:5,inProgress:4,needsReview:3,eligible:2,unavailable:1,tooLarge:0,duplicates:0,
+};
+
+async function collectionQuote(request: Request,owner: string,id: string) {
+  const [collection] = await query<{id:string}>(
+    "SELECT id FROM archivist_saved_collections WHERE id=$1 AND user_id=$2 AND state='complete'",[id,owner],
+  );
+  if (!collection) return notFound();
+  if (!await rateLimit(request,'saved-collection-quote:' + owner,15,1)) {
+    return securityJson({error:'Too many quote requests. Wait a minute and try again.'},429);
+  }
+  const [rows,receipts] = await Promise.all([
+    query<QuoteRow>(
+      'SELECT i.id,i.media_id AS "mediaId",i.source_hash AS "sourceHash",i.path,i.size::float8 AS size,'
+        + '(m.id IS NOT NULL AND m.size_bytes=i.size) AS available'
+        + ' FROM archivist_saved_collection_items i JOIN archivist_saved_collections c ON c.id=i.collection_id'
+        + ' LEFT JOIN media_objects m ON m.id=i.media_id AND ' + visibleMedia
+        + " WHERE i.collection_id=$1 AND c.user_id=$2 AND c.state='complete' AND i.copied",
+      [id,owner],
+    ),
+    loadCollectionQuoteReceiptIndex(owner),
+  ]);
+  const unique = new Map<string,QuoteFile>();
+  let duplicates = 0;
+  for (const row of rows) {
+    const digest = /^[a-f0-9]{64}$/i.test(row.sourceHash) ? row.sourceHash.toLowerCase() : null;
+    const key = digest ? digest + ':' + row.size : row.id;
+    const receipt = classifyCollectionQuoteReceipt(receipts,{...row,sourceHash:digest});
+    const status = receipt === 'preserved' ? 'alreadyPreserved'
+      : receipt === 'inProgress' ? 'inProgress'
+      : receipt === 'receiptReview' ? 'needsReview'
+      : !row.available ? 'unavailable' : !digest ? 'needsReview' : 'eligible';
+    const prior = unique.get(key);
+    if (prior) duplicates++;
+    if (!prior || QUOTE_PRIORITY[status] > QUOTE_PRIORITY[prior.status]) {
+      unique.set(key,{size:row.size,status});
+    }
+  }
+  const signal = AbortSignal.any([request.signal,AbortSignal.timeout(18_000)]);
+  const quote = await estimateCollectionQuote([...unique.values()],liveQuotePriceLookup(signal),configuredQuoteFeeCap());
+  quote.counts.duplicates = duplicates;
+  const [latest] = await query(
+    "SELECT 1 FROM archivist_saved_collections WHERE id=$1 AND user_id=$2 AND state='complete'",[id,owner],
+  );
+  return latest ? securityJson({quote}) : notFound();
+}
 
 async function detail(owner: string,id: string,url: URL) {
   const [collection] = await query<SavedCollectionSummary>(
@@ -179,9 +232,11 @@ export async function GET(request: Request) {
     const user = await authenticatedUser(request);
     if (!user) return securityJson({error:'Sign in to open your saved collections.'},401);
     if (!path.id) return await list(user.id,path.url);
+    if (path.quote) return await collectionQuote(request,user.id,path.id);
     if (path.item) return await file(request,user.id,path.id,path.item,path.thumbnail);
     return await detail(user.id,path.id,path.url);
   } catch (error) {
+    if (error instanceof QuotePriceError) return securityJson({error:'Arweave pricing is temporarily unavailable. No quote was created. Try again.'},502);
     console.error('Saved collection read failed',error instanceof Error ? error.name : 'UnknownError');
     return securityJson({error:'Your saved collection could not be opened. Try again.'},503);
   }
@@ -189,7 +244,7 @@ export async function GET(request: Request) {
 
 export async function PATCH(request: Request) {
   const path = route(request);
-  if (!path?.id || path.item) return notFound();
+  if (!path?.id || path.item || path.quote) return notFound();
   if (!isVaultOrigin(request)) return securityJson({error:'Open the collection from your Aeterna vault.'},403);
   try {
     const user = await authenticatedUser(request);
