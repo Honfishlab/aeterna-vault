@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { join, posix } from 'node:path';
-import exifr from 'exifr';
 
 const MONTH = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const ffmpeg = process.env.FFMPEG_BIN || join(process.cwd(), 'node_modules', 'ffmpeg-static', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+const exifModule = 'exifr';
 
 const types: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
@@ -80,7 +80,11 @@ function cameraDate(path: string) {
 export async function describeIntakeAsset(path: string, mimeType: string, prefix: Buffer, sidecar?: TakeoutMetadata) {
   let exifDate = '';
   if (mimeType.startsWith('image/')) {
-    const exif = await exifr.parse(prefix, { pick: ['DateTimeOriginal', 'CreateDate'], gps: false, xmp: false }).catch(() => null);
+    // Use the Node package at runtime so Buffer and compressed metadata use the native readers.
+    const exif = await import(/* @vite-ignore */ exifModule)
+      .then(({ default: exifr }: typeof import('exifr')) => exifr.parse(prefix, {
+        pick: ['DateTimeOriginal', 'CreateDate'], gps: false, xmp: false,
+      })).catch(() => null);
     const value = exif?.DateTimeOriginal || exif?.CreateDate;
     if (value instanceof Date && !Number.isNaN(value.valueOf())) {
       exifDate = validDate([value.getFullYear(), value.getMonth() + 1, value.getDate()].map(n => String(n).padStart(2, '0')).join('-'));
