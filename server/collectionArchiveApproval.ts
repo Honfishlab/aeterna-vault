@@ -25,12 +25,16 @@ function trialEmail() {
   return process.env.ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL?.trim().toLowerCase() || '';
 }
 
-export function canApproveCollectionArchive(email: string) {
+export function canApproveCollectionArchive(email: string,role: string) {
   if (process.env.ARWEAVE_COLLECTION_APPROVAL_ENABLED !== 'true' || !configuredQuoteFeeCap()
-    || !managedRecoveryAvailable() || !r2Configured()) return false;
+    || !managedRecoveryAvailable() || !r2Configured() || role !== 'Vault Owner') return false;
+  const normalized = email.trim().toLowerCase();
   const access = trialEmail();
-  if (access) return email.trim().toLowerCase() === access;
-  return Boolean(process.env.ARWEAVE_ARCHIVE_SIGNER_JWK?.trim() || process.env.ARWEAVE_WALLET_JWK?.trim());
+  if (access) return normalized === access;
+  const configuredOwners = (process.env.ARWEAVE_COLLECTION_APPROVAL_OWNER_EMAILS || '')
+    .split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+  const allowed = configuredOwners.includes(normalized) || process.env.ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS === 'true';
+  return allowed && Boolean(process.env.ARWEAVE_ARCHIVE_SIGNER_JWK?.trim() || process.env.ARWEAVE_WALLET_JWK?.trim());
 }
 
 export async function collectionClaimHashes(owner: string, q: typeof query = query) {
@@ -126,7 +130,7 @@ export async function approveCollectionArchive(owner: {id:string;email:string}, 
   }
 
   await withTransaction(async q => {
-    const [account] = await q<{email:string}>("SELECT email FROM users WHERE id=$1 AND status='active' FOR UPDATE",[owner.id]);
+    const [account] = await q<{email:string;role:string}>("SELECT email,role FROM users WHERE id=$1 AND status='active' FOR UPDATE",[owner.id]);
     if (!account) throw new CollectionApprovalError('Sign in as the collection owner.',403);
     const [batch] = await q<{state:string;total:string;plan:ApprovedQuoteItem[];expired:boolean}>(
       "SELECT b.state,b.total_winston::text AS total,b.plan,b.expires_at<=now() AS expired"
@@ -136,7 +140,7 @@ export async function approveCollectionArchive(owner: {id:string;email:string}, 
     );
     if (!batch || batch.total !== totalWinston) throw new CollectionApprovalError('The quote changed. Get a new total and review it before approving.');
     if (batch.state === 'approved') return;
-    if (!canApproveCollectionArchive(account.email)) throw new CollectionApprovalError('Permanent storage approval is unavailable for this account in this environment.',403);
+    if (!canApproveCollectionArchive(account.email,account.role)) throw new CollectionApprovalError('Permanent storage approval is unavailable for this account in this environment.',403);
     if (batch.expired) throw new CollectionApprovalError('The quote expired. Get a new total and review it before approving.');
     const cap = configuredQuoteFeeCap()!;
     if (!Array.isArray(batch.plan) || !batch.plan.length

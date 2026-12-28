@@ -24,6 +24,7 @@ Object.assign(process.env,{
   DATABASE_URL:clean.href,
   ARWEAVE_COLLECTION_APPROVAL_ENABLED:'true',
   ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL:'',
+  ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS:'false',
   ARWEAVE_ARCHIVE_SIGNER_JWK:'fixture-only-never-used',
   ARWEAVE_MAX_FEE_WINSTON:'500',
   R2_BUCKET_NAME:'synthetic-vault',
@@ -93,6 +94,16 @@ try {
   const app = await import(pathToFileURL(modulePath));
   const owner = await createOwner();
   const outsider = await createOwner();
+  delete process.env.ARWEAVE_COLLECTION_APPROVAL_OWNER_EMAILS;
+  assert.equal(app.canApproveCollectionArchive(owner.email,'Vault Owner'),false);
+  process.env.ARWEAVE_COLLECTION_APPROVAL_OWNER_EMAILS = owner.email;
+  assert.equal(app.canApproveCollectionArchive(owner.email.toUpperCase(),'Vault Owner'),true);
+  assert.equal(app.canApproveCollectionArchive(owner.email,'Trustee'),false);
+  assert.equal(app.canApproveCollectionArchive(outsider.email,'Vault Owner'),false);
+  process.env.ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS = 'true';
+  assert.equal(app.canApproveCollectionArchive(outsider.email,'Vault Owner'),true);
+  assert.equal(app.canApproveCollectionArchive(outsider.email,'Heir / Beneficiary'),false);
+  process.env.ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS = 'false';
   const original = randomBytes(1400);
   const fixture = await storeFile(owner,original);
   async function quote(file, expiresAt = new Date(Date.now()+300_000)) {

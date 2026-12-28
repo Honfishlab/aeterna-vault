@@ -64,7 +64,7 @@ const QUOTE_PRIORITY: Record<QuoteFile['status'],number> = {
   alreadyPreserved:5,inProgress:4,needsReview:3,eligible:2,unavailable:1,tooLarge:0,duplicates:0,
 };
 
-async function collectionQuote(request: Request,user: {id:string;email:string},id: string) {
+async function collectionQuote(request: Request,user: {id:string;email:string;role:string},id: string) {
   const owner = user.id;
   const [collection] = await query<{id:string}>(
     "SELECT id FROM archivist_saved_collections WHERE id=$1 AND user_id=$2 AND state='complete'",[id,owner],
@@ -109,7 +109,7 @@ async function collectionQuote(request: Request,user: {id:string;email:string},i
   );
   if (!latest) return notFound();
   let quoteId: string | undefined;
-  if (quote.counts.eligible && canApproveCollectionArchive(user.email)
+  if (quote.counts.eligible && canApproveCollectionArchive(user.email,user.role)
     && (!process.env.ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL?.trim() || quote.counts.eligible === 1)) {
     const eligible: ApprovedQuoteItem[] = [];
     for (const original of unique.values()) {
