@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CloudUpload, Download, FileText, Film, FolderOpen, Image, Images, Loader2, Plus, Sparkles, Upload, X } from 'lucide-react';
 import type { ArchivistProject, ArchivistProjectSummary } from '../lib/archivistTypes';
 import type { UserProfile } from '../types';
+import { ArchivistIntake } from './ArchivistIntake';
+import { intakeRequest, intakeRoute, type IntakeList } from '../lib/intakeClient';
 
 type Props = {
   user: UserProfile | null;
@@ -254,7 +256,7 @@ function AlbumCollection({ groups, review, busy, onApprove }: {
 
 export function ArchivistServiceView(props: Props) {
   const { user, onSignIn } = props;
-  if (user) return <div key={user.id}><ArchivistWorkspace {...props} /></div>;
+  if (user) return <div key={user.id}><ArchivistSignedIn {...props} /></div>;
   return <div className="mx-auto max-w-5xl space-y-6 pb-12">
     <section className="overflow-hidden rounded-3xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102547_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center px-6 py-14 sm:px-10 sm:py-16">
       <p className="flex items-center gap-2 text-sm font-semibold text-[#f5d78b]"><Sparkles size={17} aria-hidden="true" /> Aeterna AI Archivist</p>
@@ -270,7 +272,40 @@ export function ArchivistServiceView(props: Props) {
   </div>;
 }
 
-function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion }: Props) {
+function intentIsOpen() {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('intake');
+}
+
+function ArchivistSignedIn(props: Props) {
+  const [intake, setIntake] = useState<IntakeList>();
+  const [open, setOpen] = useState(intentIsOpen);
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const checkLocation = () => setOpen(intentIsOpen());
+    window.addEventListener('popstate', checkLocation);
+    intakeRequest<IntakeList>(intakeRoute, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setIntake(result); })
+      .catch(() => undefined)
+      .finally(() => { if (!controller.signal.aborted) setChecked(true); });
+    return () => { controller.abort(); window.removeEventListener('popstate', checkLocation); };
+  }, [open]);
+
+  function navigate(toIntake: boolean) {
+    const url = new URL(window.location.href);
+    if (toIntake) url.searchParams.set('intake', '');
+    else url.searchParams.delete('intake');
+    window.history.pushState(window.history.state, '', url);
+    setOpen(toIntake);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  if (open && intake?.enabled) return <ArchivistIntake options={intake} onBack={() => navigate(false)} />;
+  if (open && !checked) return <p className="mx-auto max-w-6xl text-[#eadcf1]" role="status">Loading private imports…</p>;
+  return <ArchivistWorkspace {...props} intakeUnavailable={open} onOpenIntake={intake?.enabled ? () => navigate(true) : undefined} />;
+}
+
+function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion, onOpenIntake, intakeUnavailable }: Props & { onOpenIntake?: () => void; intakeUnavailable: boolean }) {
   const [projects, setProjects] = useState<ArchivistProjectSummary[]>([]);
   const [sourceCount, setSourceCount] = useState(0);
   const [sourceAlbums, setSourceAlbums] = useState<SourceAlbum[]>([]);
@@ -383,8 +418,12 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
   return <div className="mx-auto max-w-6xl space-y-5 pb-12">
     <header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:p-8">
       <div><h1 className="text-3xl font-semibold text-[#fce9bf] sm:text-4xl">My Archivist</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Start a project, review suggested albums, and save a collection for your family.</p></div>
-      {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
+      <div className="flex flex-wrap gap-2">
+        {onOpenIntake && <button type="button" className={primary} disabled={busy} onClick={onOpenIntake}><CloudUpload size={16} aria-hidden="true" /> Bring everything together</button>}
+        {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
+      </div>
     </header>
+    {intakeUnavailable && <p className={`${panel} px-4 py-3 text-sm text-[#f3e1f5]`} role="status">Private imports are currently unavailable here.</p>}
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d3819f] bg-[#43162c] px-4 py-3 text-sm text-[#ffebf2]">{error}<button type="button" className="underline underline-offset-4" onClick={() => { setError(''); setListVersion(version => version + 1); setDetailVersion(version => version + 1); }}>Refresh projects</button></div>}
     {notice && <p role="status" className="rounded-xl border border-[#e2bd7d]/30 bg-[#201631] px-4 py-3 text-sm text-[#f9e7c4]">{notice}</p>}
     <div className={`grid items-start gap-5 ${projects.length > 0 ? 'lg:grid-cols-[225px_minmax(0,1fr)]' : ''}`}>

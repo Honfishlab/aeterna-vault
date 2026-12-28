@@ -284,6 +284,7 @@ export default function App() {
   function selectView(view: ViewMode) {
     const url = new URL(window.location.href);
     url.searchParams.delete('archivistProject');
+    url.searchParams.delete('intake');
     url.hash = view;
     if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url);
     setCurrentView(view);
