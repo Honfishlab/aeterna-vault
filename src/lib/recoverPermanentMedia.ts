@@ -1,5 +1,11 @@
 import { decryptArchiveCipher, decryptManagedArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES } from './permanentArchive';
 
+const RANGE_BYTES = 2 * 1024 * 1024;
+const RANGED_DOWNLOAD_THRESHOLD = 8 * 1024 * 1024;
+const RANGE_CONCURRENCY = 4;
+const RANGE_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 180_000;
+
 export interface PermanentRecoveryMedia {
   id: string;
   name: string;
@@ -19,31 +25,100 @@ export interface PermanentRecoveryMedia {
   };
 }
 
-async function verifiedCipher(url: string, size: number, hash: string, signal: AbortSignal, onProgress: (percent: number) => void) {
-  const response = await fetch(url, {
-    credentials: 'omit', referrerPolicy: 'no-referrer',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
-  });
-  if (!response.ok || !response.body) throw new Error('The gateway could not serve this video.');
-  const bytes = new Uint8Array(size);
+async function readCipherBytes(response: Response, bytes: Uint8Array, signal: AbortSignal, onBytesRead?: (offset: number) => void) {
+  if (!response.body) throw new Error('The gateway could not serve this archive.');
   const reader = response.body.getReader();
   let offset = 0;
   try {
     for (;;) {
+      signal.throwIfAborted();
       const { done, value } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
-      if (offset + value.byteLength > size) throw new Error('The video size does not match its receipt.');
+      if (offset + value.byteLength > bytes.byteLength) throw new Error('The archive download exceeded its expected size.');
       bytes.set(value, offset);
       offset += value.byteLength;
-      onProgress(Math.floor(offset / size * 100));
+      onBytesRead?.(offset);
     }
+    if (offset !== bytes.byteLength) throw new Error('The archive download was incomplete.');
   } finally {
     await reader.cancel().catch(() => {});
   }
-  if (offset !== size) throw new Error('The video download was incomplete.');
+}
+
+async function verifyCipherHash(bytes: ArrayBuffer, hash: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const digest = await crypto.subtle.digest('SHA-256', bytes);
+  signal.throwIfAborted();
   const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-  if (actual !== hash.toLowerCase()) throw new Error('The video did not match its archive receipt.');
+  if (actual !== hash.toLowerCase()) throw new Error('The download did not match its archive receipt.');
+}
+
+async function verifiedCipher(url: string, size: number, hash: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: requestSignal });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('The gateway could not serve this archive.');
+  }
+  const bytes = new Uint8Array(size);
+  await readCipherBytes(response, bytes, requestSignal, offset => onProgress(Math.floor(offset / size * 100)));
+  await verifyCipherHash(bytes.buffer, hash, signal);
+  return bytes.buffer;
+}
+
+async function readCipherRange(gateways: string[], bytes: Uint8Array, start: number, total: number, signal: AbortSignal) {
+  const end = start + bytes.byteLength - 1;
+  for (const url of gateways) {
+    signal.throwIfAborted();
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(RANGE_TIMEOUT_MS)]);
+    try {
+      const response = await fetch(url, {
+        credentials: 'omit', referrerPolicy: 'no-referrer', signal: requestSignal,
+        headers: { Range: `bytes=${start}-${end}` },
+      });
+      const contentRange = response.headers.get('Content-Range')?.trim().toLowerCase();
+      const contentLength = response.headers.get('Content-Length');
+      if (response.status !== 206 || contentRange !== `bytes ${start}-${end}/${total}` ||
+          (contentLength !== null && contentLength !== String(bytes.byteLength))) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error('The gateway returned a different archive range.');
+      }
+      await readCipherBytes(response, bytes, requestSignal);
+      return;
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+  throw new Error('The gateway could not serve this archive range.');
+}
+
+async function verifiedRangedCipher(gateways: string[], size: number, hash: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+  const bytes = new Uint8Array(size);
+  const cancel = new AbortController();
+  const downloadSignal = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  let nextOffset = 0;
+  let downloaded = 0;
+
+  async function readRanges() {
+    while (nextOffset < size) {
+      downloadSignal.throwIfAborted();
+      const start = nextOffset;
+      nextOffset += RANGE_BYTES;
+      const range = bytes.subarray(start, nextOffset);
+      await readCipherRange(gateways, range, start, size, downloadSignal);
+      downloadSignal.throwIfAborted();
+      downloaded += range.byteLength;
+      onProgress(Math.floor(downloaded / size * 100));
+    }
+  }
+
+  try {
+    await Promise.all(Array.from({ length: RANGE_CONCURRENCY }, readRanges));
+  } finally {
+    cancel.abort();
+  }
+  await verifyCipherHash(bytes.buffer, hash, signal);
   return bytes.buffer;
 }
 
@@ -59,7 +134,17 @@ export async function openPermanentMedia(record: PermanentRecoveryMedia, passphr
   }
   const gateways = [`https://arweave.net/raw/${record.transactionId}`, `https://ardrive.net/${record.transactionId}`];
   let cipher: ArrayBuffer | undefined;
+  if (size > RANGED_DOWNLOAD_THRESHOLD) {
+    signal.throwIfAborted();
+    onProgress(0);
+    try {
+      cipher = await verifiedRangedCipher(gateways, size, record.payloadHash, signal, onProgress);
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
   for (const url of gateways) {
+    if (cipher) break;
     signal.throwIfAborted();
     onProgress(0);
     try {
