@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { AbortMultipartUploadCommand, DeleteObjectsCommand, ListMultipartUploadsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { execute, query } from './db';
+import { execute, query, withTransaction } from './db';
 import { intakeEnabled, intakeR2 } from './intakeR2';
 import { tickIntakeProcessing } from './intakeProcessing';
 import { securityJson } from './vaultSecurityHttp';
@@ -33,9 +33,12 @@ async function cleanIntake() {
     if (removed.Errors?.length) throw new Error('INTAKE_DELETE_INCOMPLETE');
     return true;
   }
-  await execute('DELETE FROM archivist_intake_files WHERE project_id=$1',[project.id]);
-  await execute("UPDATE archivist_intake_projects SET state='deleted',title='',use_ai=false,updated_at=now()"
-    + " WHERE id=$1 AND state='deleting'",[project.id]);
+  await withTransaction(async q => {
+    await q('DELETE FROM archivist_intake_sidecars WHERE project_id=$1',[project.id]);
+    await q('DELETE FROM archivist_intake_files WHERE project_id=$1',[project.id]);
+    await q("UPDATE archivist_intake_projects SET state='deleted',title='',use_ai=false,updated_at=now()"
+      + " WHERE id=$1 AND state='deleting'",[project.id]);
+  });
   return true;
 }
 
