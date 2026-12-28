@@ -122,7 +122,10 @@ try {
   await page.getByLabel('Project name').fill(title);
   assert.equal(await page.getByRole('checkbox',{name:/Suggest photo captions/}).isChecked(),false);
   await page.getByRole('checkbox',{name:/Suggest photo captions/}).check();
+  const created = page.waitForResponse(response => new URL(response.url()).pathname === base && response.request().method() === 'POST');
   await page.getByRole('button',{name:'Create private import'}).click();
+  const createResponse = await created;
+  assert.equal(createResponse.status(),201,'Creating the project from the staging browser must succeed');
   const report = await waitFor(async () => (await read(base)).projects[0],'project creation');
   projectId = report.id;
   const project = base + '/' + projectId;

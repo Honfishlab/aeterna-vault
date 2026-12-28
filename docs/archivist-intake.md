@@ -1,6 +1,6 @@
 # Large family imports
 
-The staging pilot uses a separate private R2 bucket. Set `ARCHIVIST_INTAKE_ENABLED=true` only on the deployment with that bucket. Set `INTAKE_R2_ACCOUNT_ID`, `INTAKE_R2_BUCKET`, `INTAKE_R2_ACCESS_KEY_ID`, and `INTAKE_R2_SECRET_ACCESS_KEY` with credentials restricted to the intake bucket. The bucket cannot match `R2_BUCKET_NAME`. Disable public access, allow the staging frontend origin to PUT, and expose ETag if needed for diagnostics.
+The staging pilot uses a separate private R2 bucket. Set `ARCHIVIST_INTAKE_ENABLED=true` only on the deployment with that bucket. Set `APP_BASE_URL` to the exact public HTTPS origin of the Aeterna frontend. Set `INTAKE_R2_ACCOUNT_ID`, `INTAKE_R2_BUCKET`, `INTAKE_R2_ACCESS_KEY_ID`, and `INTAKE_R2_SECRET_ACCESS_KEY` with credentials restricted to the intake bucket. The bucket cannot match `R2_BUCKET_NAME`. Disable public access, allow the staging frontend origin to PUT, and expose ETag if needed for diagnostics.
 
 Run `npm run db:migrate` before `npm run start` on the staging web service. Start launches the intake poller alongside the web process only when intake is enabled. Set a dedicated random `INTAKE_WORKER_SECRET` on the service. Its authenticated processing endpoint accepts no input or job IDs.
 
