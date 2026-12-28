@@ -58,6 +58,17 @@ async function register(context, role) {
   return password;
 }
 
+async function testAccount(context, role) {
+  const prefix = 'AETERNA_QUOTE_TEST_' + role.toUpperCase();
+  const email = process.env[prefix + '_EMAIL'];
+  const password = process.env[prefix + '_PASSWORD'];
+  if (!email && !password) return register(context, role);
+  assert.match(email ?? '', new RegExp('^intake-quote-' + role + '-[a-f0-9-]+@example\\.test$'));
+  assert.ok(password && password.length >= 20,'Expected a disposable staging fixture password.');
+  await request(context.request, 'POST', '/api/auth/login', 200, { email, password });
+  return password;
+}
+
 function blockArchiveWrites(context, writes) {
   return context.route(url => url.pathname.startsWith('/api/arweave/')
     || url.hostname === 'arweave.net' || url.hostname.endsWith('.arweave.net'), async route => {
@@ -103,8 +114,8 @@ let intakeDeleted = false;
 try {
   const expectedViewer = process.env.STAGING_RECOVERY_BASELINE_SHA || RECOVERY_HASH;
   assert.equal(await recoveryChecksum(anonymous.request), expectedViewer);
-  ownerPassword = await register(owner, 'owner');
-  outsiderPassword = await register(outsider, 'outsider');
+  ownerPassword = await testAccount(owner, 'owner');
+  outsiderPassword = await testAccount(outsider, 'outsider');
   await blockArchiveWrites(owner, archiveWrites);
   await blockArchiveWrites(outsider, archiveWrites);
   assert.deepEqual((await json(owner.request, 'GET', ARCHIVE_JOBS)).jobs, []);
