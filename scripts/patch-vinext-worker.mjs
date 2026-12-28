@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const root = path.resolve('dist/server');
@@ -31,7 +33,7 @@ await build({
   bundle: true,
   format: 'esm',
   platform: 'neutral',
-  external: ['node:*', 'pg', '@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner', '@aws-sdk/lib-storage'],
+  external: ['node:*', ...builtinModules, 'pg', '@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner', '@aws-sdk/lib-storage'],
   outfile: bundledSsrEntry,
 });
 fs.renameSync(bundledSsrEntry, ssrEntry);
@@ -42,7 +44,7 @@ const workerSsr = bundledSsr.replace(/\bO\d+\(`react-dom`\)/g, 'require_react_do
 if (workerSsr === bundledSsr) throw new Error('Bundled SSR React DOM require was not found.');
 fs.writeFileSync(ssrEntry, workerSsr);
 const entry = path.join(root, 'index.js');
-const builtModule = await import(path.toNamespacedPath(entry) + '?build=' + Date.now());
+const builtModule = await import(pathToFileURL(entry).href + '?build=' + Date.now());
 const builtHomeResponse = await builtModule.default(new Request('http://localhost/'));
 if (!builtHomeResponse.ok) throw new Error('Failed to prerender production homepage.');
 const builtHome = await builtHomeResponse.text();

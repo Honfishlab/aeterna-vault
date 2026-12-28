@@ -1,4 +1,5 @@
-import { execute, query } from "./db";
+import { execute, query, withTransaction } from "./db";
+import { reserveStorage } from "./storageReservation";
 import { googleAccess } from "./googleDrive";
 import { mediaTypeAllowed, r2Bucket, r2Modules, safeObjectName } from "./r2";
 import { queueMediaProcessing } from "./mediaProcessing";
@@ -141,7 +142,7 @@ export async function maintainImportQueue() {
   lastCleanupAt = Date.now();
   await execute("DELETE FROM media_import_jobs WHERE status IN ($$complete$$,$$cancelled$$) AND updated_at<NOW()-INTERVAL $$90 days$$");
   await execute("DELETE FROM user_notifications WHERE created_at<NOW()-INTERVAL $$180 days$$");
-  const pending = await query<{ id: string; object_key: string }>("SELECT id,object_key FROM media_objects WHERE status=$$pending$$ AND created_at<NOW()-INTERVAL $$24 hours$$ LIMIT 100");
+  const pending = await query<{ id: string; object_key: string }>("SELECT id,object_key FROM media_objects WHERE status=$$pending$$ AND source_provider IS DISTINCT FROM 'archivist-intake-save' AND created_at<NOW()-INTERVAL $$24 hours$$ LIMIT 100");
   const { client, DeleteObjectCommand, ListMultipartUploadsCommand, AbortMultipartUploadCommand } = await r2Modules();
   for (const object of pending) {
     await client.send(new DeleteObjectCommand({ Bucket: r2Bucket(), Key: object.object_key })).catch(() => undefined);
@@ -203,8 +204,6 @@ export async function processNextImportJob() {
     const responseBytes = Number(download.headers.get("content-length") || 0);
     const total = rangeTotal || Number(job.bytes_total || 0) || resumeOffset + responseBytes;
     if (total > MAX_BYTES) throw new Error("MEDIA_EXCEEDS_PERMANENT_STORAGE_LIMIT");
-    const quota = await query<any>("SELECT u.storage_quota_bytes AS quota,COALESCE(SUM(m.size_bytes) FILTER (WHERE m.deleted_at IS NULL),0)::bigint AS used FROM users u LEFT JOIN media_objects m ON m.user_id=u.id WHERE u.id=$1 GROUP BY u.storage_quota_bytes", [job.user_id]);
-    if (Number(quota[0]?.used || 0) + total > Number(quota[0]?.quota || 5368709120)) throw new Error("STORAGE_QUOTA_EXCEEDED");
     await execute("UPDATE media_import_jobs SET bytes_total=$1,updated_at=NOW() WHERE id=$2", [total, job.id]);
     const existingObjects = await query<{ id: string; object_key: string; status: string; size_bytes: string }>("SELECT id,object_key,status,size_bytes FROM media_objects WHERE user_id=$1 AND source_provider=$2 AND source_id=$3 LIMIT 1", [job.user_id, payload.provider, job.provider_file_id]);
     const existingObject = existingObjects[0];
@@ -219,11 +218,14 @@ export async function processNextImportJob() {
     }
     const mediaId = existingObject?.id || crypto.randomUUID();
     const objectKey = existingObject?.object_key || job.user_id + "/" + mediaId + "-" + safeObjectName(job.provider_file_name);
-    if (existingObject) {
-      await execute("UPDATE media_objects SET original_name=$1,content_type=$2,size_bytes=$3,width=$4,height=$5,duration_ms=$6,captured_at=$7,album_name=$8,status=$$pending$$,etag=NULL,completed_at=NULL WHERE id=$9", [job.provider_file_name, mimeType, total, payload.width, payload.height, payload.durationMillis, payload.createTime, job.album_name, mediaId]);
-    } else {
-      await execute("INSERT INTO media_objects (id,user_id,object_key,original_name,content_type,size_bytes,status,source_provider,source_id,width,height,duration_ms,captured_at,album_name) VALUES ($1,$2,$3,$4,$5,$6,$$pending$$,$7,$8,$9,$10,$11,$12,$13)", [mediaId, job.user_id, objectKey, job.provider_file_name, mimeType, total, payload.provider, job.provider_file_id, payload.width, payload.height, payload.durationMillis, payload.createTime, job.album_name]);
-    }
+    await withTransaction(async q => {
+      await reserveStorage(q,job.user_id,total,existingObject?.id);
+      if (existingObject) {
+        await q("UPDATE media_objects SET original_name=$1,content_type=$2,size_bytes=$3,width=$4,height=$5,duration_ms=$6,captured_at=$7,album_name=$8,status=$$pending$$,etag=NULL,completed_at=NULL WHERE id=$9", [job.provider_file_name, mimeType, total, payload.width, payload.height, payload.durationMillis, payload.createTime, job.album_name, mediaId]);
+      } else {
+        await q("INSERT INTO media_objects (id,user_id,object_key,original_name,content_type,size_bytes,status,source_provider,source_id,width,height,duration_ms,captured_at,album_name) VALUES ($1,$2,$3,$4,$5,$6,$$pending$$,$7,$8,$9,$10,$11,$12,$13)", [mediaId, job.user_id, objectKey, job.provider_file_name, mimeType, total, payload.provider, job.provider_file_id, payload.width, payload.height, payload.durationMillis, payload.createTime, job.album_name]);
+      }
+    });
     const result = await uploadWithCheckpoints(download, job, objectKey, mimeType, total);
     const thumbnailKey = await persistVideoThumbnail(payload, auth.token, job.user_id, mediaId).catch(() => null);
     await execute("UPDATE media_objects SET status=$$ready$$,etag=$1,size_bytes=CASE WHEN size_bytes>0 THEN size_bytes ELSE $2 END,thumbnail_object_key=COALESCE($3,thumbnail_object_key),completed_at=NOW() WHERE id=$4", [result.ETag, result.bytes || total, thumbnailKey, mediaId]);

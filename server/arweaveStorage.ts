@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type Transaction from "arweave/node/lib/transaction";
+import { assertApprovedReward } from "./approvedArchivePolicy";
 
 const MAX_DIRECT_BYTES = 100 * 1024 * 1024;
 
@@ -64,13 +65,14 @@ function enforceArchiveFee(reward: string) {
   if (!/^\d+$/.test(reward) || BigInt(reward) > BigInt(limit)) throw new Error('ARWEAVE_FEE_LIMIT_EXCEEDED');
 }
 
-export async function signEncryptedArchive(input: { data: Uint8Array; jobId: string; mediaId?: string | null; payloadHash: string; contentType: string }) {
+export async function signEncryptedArchive(input: { data: Uint8Array; jobId: string; mediaId?: string | null; payloadHash: string; contentType: string; approvedFeeWinston?: string }) {
   if (input.data.byteLength > MAX_DIRECT_BYTES) throw new Error("ARWEAVE_DIRECT_UPLOAD_LIMIT");
   if (sha256Hex(input.data) !== input.payloadHash.toLowerCase()) throw new Error("ARCHIVE_HASH_MISMATCH");
   const api = await client();
   const jwk = readWallet(archiveWallet());
   const transaction = await api.createTransaction({ data: input.data }, jwk);
   enforceArchiveFee(transaction.reward);
+  if (input.approvedFeeWinston !== undefined) assertApprovedReward(input.approvedFeeWinston,transaction.reward);
   const tags: Array<[string,string]> = [
     ["App-Name","Aeterna-Vault"],
     ["App-Version","1"],

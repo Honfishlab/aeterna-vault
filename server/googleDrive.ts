@@ -1,4 +1,5 @@
-import { execute, query } from "./db";
+import { execute, query, withTransaction } from "./db";
+import { reserveStorage } from "./storageReservation";
 import { mediaTypeAllowed, r2Bucket, r2Modules, safeObjectName } from "./r2";
 
 const API = "https://www.googleapis.com/drive/v3";
@@ -204,7 +205,10 @@ export async function importGoogleMedia(userId: string, ids: string[]) {
       if (bytes.byteLength !== size) throw new Error("DOWNLOAD_SIZE_MISMATCH");
       const mediaId = crypto.randomUUID();
       const objectKey = userId + "/" + mediaId + "-" + safeObjectName(file.name);
-      await execute("INSERT INTO media_objects (id,user_id,object_key,original_name,content_type,size_bytes,status,source_provider,source_id) VALUES ($1,$2,$3,$4,$5,$6,$$pending$$,$7,$8)", [mediaId, userId, objectKey, String(file.name).slice(0, 255), file.mimeType, size, "google-drive", fileId]);
+      await withTransaction(async q => {
+        await reserveStorage(q,userId,size);
+        await q("INSERT INTO media_objects (id,user_id,object_key,original_name,content_type,size_bytes,status,source_provider,source_id) VALUES ($1,$2,$3,$4,$5,$6,$$pending$$,$7,$8)", [mediaId, userId, objectKey, String(file.name).slice(0, 255), file.mimeType, size, "google-drive", fileId]);
+      });
       const { client, PutObjectCommand } = await r2Modules();
       const result = await client.send(new PutObjectCommand({ Bucket: r2Bucket(), Key: objectKey, Body: bytes, ContentType: file.mimeType }));
       await execute("UPDATE media_objects SET status=$$ready$$,etag=$1,completed_at=NOW() WHERE id=$2", [result.ETag || null, mediaId]);

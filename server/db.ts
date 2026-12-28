@@ -25,6 +25,22 @@ export async function execute(text: string, params: unknown[] = []) {
   await (await client()).query(text, params);
 }
 
+export async function withTransaction<T>(work: (q: typeof query) => Promise<T>): Promise<T> {
+  const connection = await (await client()).connect();
+  const q: typeof query = async (text, params = []) => (await connection.query(text, params)).rows;
+  try {
+    await connection.query("BEGIN");
+    const result = await work(q);
+    await connection.query("COMMIT");
+    return result;
+  } catch (error) {
+    await connection.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 export function databaseError(error: unknown) {
   if (error instanceof Error && error.message === "DATABASE_NOT_CONFIGURED") {
     return { error: "Persistent storage is not configured.", code: "DATABASE_NOT_CONFIGURED" };
