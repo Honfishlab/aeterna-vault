@@ -1,1 +1,1 @@
-export { GET, PATCH } from '../../../../../server/savedCollectionsHttp';
+export { GET, PATCH, POST } from '../../../../../server/savedCollectionsHttp';

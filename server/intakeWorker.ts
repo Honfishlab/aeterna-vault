@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { AbortMultipartUploadCommand, DeleteObjectsCommand, ListMultipartUploadsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { execute, query, withTransaction } from './db';
 import { intakeEnabled, intakeR2 } from './intakeR2';
+import { tickCollectionArchivePreparation } from './collectionArchivePreparation';
 import { tickIntakeSave } from './intakeSaveWorker';
 import { tickIntakeProcessing } from './intakeProcessing';
 import { securityJson } from './vaultSecurityHttp';
@@ -47,6 +48,7 @@ async function cleanIntake() {
 
 async function work() {
   try {
+    await tickCollectionArchivePreparation();
     if (intakeEnabled()) await cleanIntake();
     await tickIntakeSave();
     if (intakeEnabled()) await tickIntakeProcessing();

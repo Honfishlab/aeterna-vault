@@ -1,4 +1,5 @@
 import { query } from './db';
+import { UNSUBMITTED_COLLECTION_PRICE_ERRORS } from './approvedArchivePolicy';
 
 export type CollectionReceiptDisposition = 'preserved' | 'inProgress' | 'receiptReview';
 
@@ -98,11 +99,15 @@ export function indexCollectionQuoteReceipts(rows: ReceiptRow[]): CollectionQuot
   return index;
 }
 
-export async function loadCollectionQuoteReceiptIndex(owner: string): Promise<CollectionQuoteReceiptIndex> {
-  // Source hashes come from originals verified by the private save worker,
-  // joined to the owner's own receipt through its media object. The archive
-  // table's payload_sha256 hashes ciphertext and must never be used here.
-  const rows = await query<ReceiptRow>(`
+export async function loadCollectionQuoteReceiptIndex(
+  owner: string,
+  options: { excludeJobId?: string; query?: typeof query } = {},
+): Promise<CollectionQuoteReceiptIndex> {
+  // For approved collections, the original digest is persisted on the job
+  // independently of the media link. Older receipts may inherit the original
+  // digest from a verified private save. The payload digest is ciphertext.
+  const read = options.query ?? query;
+  const rows = await read<ReceiptRow>(`
     WITH original_hashes AS (
       SELECT i.media_id, array_agg(DISTINCT i.source_hash) AS hashes
       FROM archivist_saved_collection_items i
@@ -114,18 +119,28 @@ export async function loadCollectionQuoteReceiptIndex(owner: string): Promise<Co
     SELECT m.id AS "mediaId", a.status, a.transaction_id AS "transactionId",
       a.original_name AS "originalName", a.encrypted_size_bytes::text AS "encryptedBytes",
       m.size_bytes::text AS "linkedBytes", a.encryption_algorithm AS "encryptionAlgorithm",
-      coalesce(o.hashes, ARRAY[]::text[]) AS "originalHashes"
+      CASE
+        WHEN a.collection_batch_id IS NOT NULL AND a.source_sha256 ~ '^[a-f0-9]{64}$'
+          THEN ARRAY[a.source_sha256]
+        ELSE coalesce(o.hashes, ARRAY[]::text[])
+      END AS "originalHashes"
     FROM arweave_storage_jobs a
     LEFT JOIN media_objects m ON m.id=a.media_object_id AND m.user_id=a.user_id
     LEFT JOIN original_hashes o ON o.media_id=m.id
-    WHERE a.user_id=$1 AND (
+    WHERE a.user_id=$1 AND ($2::text IS NULL OR a.id<>$2)
+      AND NOT (
+        a.collection_batch_id IS NOT NULL AND a.status='failed'
+        AND a.signed_transaction IS NULL AND a.transaction_id IS NULL
+        AND coalesce(a.error_message=ANY($3::text[]),false)
+      )
+      AND (
       a.status IN ('staging','queued','uploading','submitted','confirmed')
       OR nullif(btrim(a.transaction_id),'') IS NOT NULL
       OR jsonb_typeof(a.signed_transaction)='object'
       OR a.attempts>0
       OR a.error_message='LEGACY_ARCHIVE_RECONCILIATION_REQUIRED'
     )
-  `, [owner]);
+  `, [owner, options.excludeJobId ?? null, UNSUBMITTED_COLLECTION_PRICE_ERRORS]);
   return indexCollectionQuoteReceipts(rows);
 }
 

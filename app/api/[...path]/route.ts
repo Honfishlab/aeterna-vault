@@ -1,5 +1,6 @@
 import { databaseConfigured, databaseError, execute, query, withTransaction } from "../../../server/db";
 import { reserveStorage, StorageLimitError } from "../../../server/storageReservation";
+import { assertLegacyArchiveIsSeparate, CollectionApprovalError } from "../../../server/collectionArchiveApproval";
 import { authenticatedUser, createSession, destroySession, hashPassword, normalizeEmail, toAuthUser, validEmail, validPassword, verifyPassword } from "../../../server/auth";
 import { mediaTypeAllowed, r2Bucket, r2Configured, r2Modules, safeObjectName } from "../../../server/r2";
 import { completeGoogleAuthorization, createGoogleAuthorization, disconnectGoogleDrive, googleConnectionStatus, googleDriveConfigured, googleThumbnail, importGoogleMedia, listGoogleMedia } from "../../../server/googleDrive";
@@ -564,7 +565,16 @@ export async function POST(request: Request) {
       metadata = { schema:3, algorithm:'AES-256-GCM', keyManagement:'managed-v1', iv:metadata.iv };
     }
     const {client,PutObjectCommand,getSignedUrl}=await r2Modules(); const uploadUrl=await getSignedUrl(client,new PutObjectCommand({Bucket:r2Bucket(),Key:objectKey,ContentType:"application/octet-stream"}),{expiresIn:600});
-    await execute("INSERT INTO arweave_storage_jobs(id,user_id,media_object_id,r2_object_key,original_name,original_content_type,encrypted_size_bytes,payload_sha256,encryption_metadata,album_name,managed_recovery_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11::jsonb)",[id,user.id,body.mediaId?String(body.mediaId):null,objectKey,name,contentType,size,hash,JSON.stringify(metadata),albumName,protectedKey ? JSON.stringify(protectedKey) : null]);
+    const mediaId = body.mediaId ? String(body.mediaId) : null;
+    try {
+      await withTransaction(async q => {
+        await assertLegacyArchiveIsSeparate(q,user.id,mediaId,size);
+        await q("INSERT INTO arweave_storage_jobs(id,user_id,media_object_id,r2_object_key,original_name,original_content_type,encrypted_size_bytes,payload_sha256,encryption_metadata,album_name,managed_recovery_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11::jsonb)",[id,user.id,mediaId,objectKey,name,contentType,size,hash,JSON.stringify(metadata),albumName,protectedKey ? JSON.stringify(protectedKey) : null]);
+      });
+    } catch (error) {
+      if (error instanceof CollectionApprovalError) return json({error:error.message},error.status);
+      throw error;
+    }
     return json({jobId:id,uploadUrl,expiresIn:600});
   }
   if (route === "arweave/archive/complete") {
@@ -576,12 +586,20 @@ export async function POST(request: Request) {
   if (route === "arweave/archive/link") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
     const jobId=String(body.jobId||""),mediaId=String(body.mediaId||""),albumName=String(body.albumName||"").trim().slice(0,200)||null;
-    const rows=await query("UPDATE arweave_storage_jobs a SET media_object_id=m.id,album_name=COALESCE($1,a.album_name),updated_at=NOW() FROM media_objects m WHERE a.id=$2 AND a.user_id=$3 AND m.id=$4 AND m.user_id=$3 AND (a.media_object_id IS NULL OR a.media_object_id=m.id) RETURNING a.id",[albumName,jobId,user.id,mediaId]);
-    return rows[0]?json({success:true,jobId,mediaId}):json({error:"Archive handoff or media item was not found."},404);
+    try {
+      const rows = await withTransaction(async q => {
+        await assertLegacyArchiveIsSeparate(q,user.id,mediaId);
+        return q("UPDATE arweave_storage_jobs a SET media_object_id=m.id,album_name=COALESCE($1,a.album_name),updated_at=NOW() FROM media_objects m WHERE a.id=$2 AND a.user_id=$3 AND m.id=$4 AND m.user_id=$3 AND a.collection_batch_id IS NULL AND (a.media_object_id IS NULL OR a.media_object_id=m.id) RETURNING a.id",[albumName,jobId,user.id,mediaId]);
+      });
+      return rows[0]?json({success:true,jobId,mediaId}):json({error:"Archive handoff or media item was not found."},404);
+    } catch (error) {
+      if (error instanceof CollectionApprovalError) return json({error:error.message},error.status);
+      throw error;
+    }
   }
   if (route === "arweave/archive/retry") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
-    const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,worker_lease_id=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ AND error_message IS DISTINCT FROM 'LEGACY_ARCHIVE_RECONCILIATION_REQUIRED' RETURNING id",[String(body.jobId||""),user.id]);
+    const rows=await query("UPDATE arweave_storage_jobs SET status=$$queued$$,attempts=0,error_message=NULL,worker_lease_id=NULL,next_attempt_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status=$$failed$$ AND collection_batch_id IS NULL AND error_message IS DISTINCT FROM 'LEGACY_ARCHIVE_RECONCILIATION_REQUIRED' RETURNING id",[String(body.jobId||""),user.id]);
     return rows[0]?json({success:true}):json({error:"This archive could not be retried. Contact support for help checking an earlier submission."},409);
   }
 

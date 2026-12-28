@@ -1,6 +1,6 @@
 const WINSTON_PER_AR = 1_000_000_000_000n;
-const MAX_ORIGINAL_BYTES = 100 * 1024 * 1024 - 32;
-const GCM_TAG_BYTES = 16;
+export const MAX_QUOTED_ORIGINAL_BYTES = 100 * 1024 * 1024 - 32;
+export const ARCHIVE_GCM_TAG_BYTES = 16;
 const MAX_RATE_SIZES = 32;
 const PRICE_CONCURRENCY = 6;
 const QUOTE_VALID_MS = 5 * 60_000;
@@ -88,7 +88,7 @@ export function liveQuotePriceLookup(signal: AbortSignal) {
   };
 }
 
-type RateGroup = { chargeBytes: number; files: number; originalBytes: number };
+type RateGroup = { chargeBytes: number; files: number; originalBytes: number; sizes: number[] };
 
 function priceGroups(histogram: Map<number,number>) {
   const sizes = [...histogram.entries()].sort(([a],[b]) => a-b);
@@ -99,13 +99,14 @@ function priceGroups(histogram: Map<number,number>) {
     groups.push({
       chargeBytes:group[group.length-1][0],
       files:group.reduce((count,[,frequency]) => count+frequency,0),
-      originalBytes:group.reduce((sum,[size,frequency]) => sum+(size-GCM_TAG_BYTES)*frequency,0),
+      originalBytes:group.reduce((sum,[size,frequency]) => sum+(size-ARCHIVE_GCM_TAG_BYTES)*frequency,0),
+      sizes:group.map(([size]) => size-ARCHIVE_GCM_TAG_BYTES),
     });
   }
   return {groups,usesSizeBands:width>1};
 }
 
-export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (bytes:number) => Promise<bigint>,feeCap?: bigint) {
+export async function planCollectionQuote(files: QuoteFile[],getPrice: (bytes:number) => Promise<bigint>,feeCap?: bigint) {
   const histogram = new Map<number,number>();
   const counts: Counts = {
     eligible:0,alreadyPreserved:0,inProgress:0,needsReview:0,duplicates:0,tooLarge:0,unavailable:0,overFeeCap:0,
@@ -119,17 +120,18 @@ export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (byte
       counts.unavailable++;
       continue;
     }
-    if (file.size > MAX_ORIGINAL_BYTES) {
+    if (file.size > MAX_QUOTED_ORIGINAL_BYTES) {
       counts.tooLarge++;
       continue;
     }
-    const encrypted = file.size+GCM_TAG_BYTES;
+    const encrypted = file.size+ARCHIVE_GCM_TAG_BYTES;
     histogram.set(encrypted,(histogram.get(encrypted) || 0)+1);
   }
 
   const {groups,usesSizeBands} = priceGroups(histogram);
   let total = 0n;
   let eligibleBytes = 0;
+  const maximumFeeBySize = new Map<number,bigint>();
   for (let i=0;i<groups.length;i+=PRICE_CONCURRENCY) {
     const priced = await Promise.all(groups.slice(i,i+PRICE_CONCURRENCY).map(async group => ({
       ...group, price:await getPrice(group.chargeBytes),
@@ -141,6 +143,7 @@ export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (byte
         continue;
       }
       total += group.price*BigInt(group.files);
+      for (const size of group.sizes) maximumFeeBySize.set(size,group.price);
       counts.eligible += group.files;
       eligibleBytes += group.originalBytes;
     }
@@ -148,7 +151,7 @@ export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (byte
 
   // An estimate displays the sum of transaction rewards; obtaining it does not reserve a rate.
   const now = Date.now();
-  return {
+  const quote = {
     currency:'AR' as const,
     totalAr:formatWinstonAsAr(total),
     totalWinston:total.toString(),
@@ -158,4 +161,9 @@ export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (byte
     counts,
     eligibleBytes,
   };
+  return {quote,maximumFeeBySize};
+}
+
+export async function estimateCollectionQuote(files: QuoteFile[],getPrice: (bytes:number) => Promise<bigint>,feeCap?: bigint) {
+  return (await planCollectionQuote(files,getPrice,feeCap)).quote;
 }
