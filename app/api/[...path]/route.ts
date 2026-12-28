@@ -1,4 +1,5 @@
-import { databaseConfigured, databaseError, execute, query } from "../../../server/db";
+import { databaseConfigured, databaseError, execute, query, withTransaction } from "../../../server/db";
+import { reserveStorage, StorageLimitError } from "../../../server/storageReservation";
 import { authenticatedUser, createSession, destroySession, hashPassword, normalizeEmail, toAuthUser, validEmail, validPassword, verifyPassword } from "../../../server/auth";
 import { mediaTypeAllowed, r2Bucket, r2Configured, r2Modules, safeObjectName } from "../../../server/r2";
 import { completeGoogleAuthorization, createGoogleAuthorization, disconnectGoogleDrive, googleConnectionStatus, googleDriveConfigured, googleThumbnail, importGoogleMedia, listGoogleMedia } from "../../../server/googleDrive";
@@ -742,19 +743,28 @@ export async function POST(request: Request) {
       const contentType = String(body.contentType || "").toLowerCase();
       const size = Number(body.size || 0);
       if (!name || !mediaTypeAllowed(contentType) || !Number.isSafeInteger(size) || size < 1 || size > 100 * 1024 * 1024) return json({ error: "Unsupported media type or file size. Maximum size is 100 MB." }, 400);
-      const quota = await query<any>("SELECT u.storage_quota_bytes AS quota,COALESCE(SUM(m.size_bytes) FILTER (WHERE m.deleted_at IS NULL),0)::bigint AS used FROM users u LEFT JOIN media_objects m ON m.user_id=u.id WHERE u.id=$1 GROUP BY u.storage_quota_bytes", [user.id]);
-      if (Number(quota[0]?.used || 0) + size > Number(quota[0]?.quota || 5368709120)) return json({ error: "This upload would exceed your storage plan. Remove media or upgrade your storage allowance.", code: "STORAGE_QUOTA_EXCEEDED", usedBytes: Number(quota[0]?.used || 0), quotaBytes: Number(quota[0]?.quota || 5368709120) }, 413);
-      if (Number(quota[0]?.used || 0) + size >= Number(quota[0]?.quota || 5368709120) * 0.8) {
-        const recent = await query("SELECT 1 FROM user_notifications WHERE user_id=$1 AND title=$2 AND created_at>NOW()-INTERVAL $$24 hours$$",[user.id,"Storage nearly full"]);
-        if (!recent.length) await notifyUser(user.id,"warning","Storage nearly full","Your vault has reached at least 80% of its storage allowance.",{actionView:"storage",entityType:"user",entityId:user.id});
-      }
       const mediaId = crypto.randomUUID();
       const objectKey = user.id + "/" + mediaId + "-" + safeObjectName(name);
       const { client, PutObjectCommand, getSignedUrl } = await r2Modules();
       const uploadUrl = await getSignedUrl(client, new PutObjectCommand({ Bucket: r2Bucket(), Key: objectKey, ContentType: contentType, Metadata: albumName ? { "album-name": albumName } : undefined }), { expiresIn: 600 });
-      await execute("INSERT INTO media_objects (id, user_id, object_key, original_name, content_type, size_bytes, album_name) VALUES ($1, $2, $3, $4, $5, $6, $7)", [mediaId, user.id, objectKey, name, contentType, size, albumName]);
+      const capacity = await withTransaction(async q => {
+        const existing = await reserveStorage(q,user.id,size);
+        await q("INSERT INTO media_objects (id, user_id, object_key, original_name, content_type, size_bytes, album_name) VALUES ($1, $2, $3, $4, $5, $6, $7)", [mediaId,user.id,objectKey,name,contentType,size,albumName]);
+        return existing;
+      });
+      if (capacity.usedBytes + size >= capacity.quotaBytes * 0.8) {
+        const recent = await query("SELECT 1 FROM user_notifications WHERE user_id=$1 AND title=$2 AND created_at>NOW()-INTERVAL $$24 hours$$",[user.id,"Storage nearly full"]);
+        if (!recent.length) await notifyUser(user.id,"warning","Storage nearly full","Your vault has reached at least 80% of its storage allowance.",{actionView:"storage",entityType:"user",entityId:user.id});
+      }
       return json({ mediaId, uploadUrl, mediaUrl: "/api/media/" + mediaId, expiresIn: 600 });
-    } catch (error) { console.error("R2 upload authorization failed", error); return json({ error: "Unable to authorize media upload." }, 502); }
+    } catch (error) {
+      if (error instanceof StorageLimitError) return json({
+        error:"This upload would exceed your storage plan. Remove media or upgrade your storage allowance.",
+        code:"STORAGE_QUOTA_EXCEEDED",usedBytes:error.usedBytes,quotaBytes:error.quotaBytes,
+      },413);
+      console.error("R2 upload authorization failed", error);
+      return json({ error: "Unable to authorize media upload." }, 502);
+    }
   }
 
   if (route === "media/complete") {
@@ -763,7 +773,7 @@ export async function POST(request: Request) {
       const user = await authenticatedUser(request);
       if (!user) return json({ error: "Authentication required." }, 401);
       const mediaId = String(body.mediaId || "");
-      const rows = await query<{ object_key: string; size_bytes: number; content_type: string }>("SELECT object_key,size_bytes,content_type FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 LIMIT 1", [mediaId, user.id, "pending"]);
+      const rows = await query<{ object_key: string; size_bytes: number; content_type: string }>("SELECT object_key,size_bytes,content_type FROM media_objects WHERE id=$1 AND user_id=$2 AND status=$3 AND source_provider IS DISTINCT FROM 'archivist-intake-save' LIMIT 1", [mediaId, user.id, "pending"]);
       if (!rows[0]) return json({ error: "Pending media upload not found." }, 404);
       const { client, HeadObjectCommand } = await r2Modules();
       const object = await client.send(new HeadObjectCommand({ Bucket: r2Bucket(), Key: rows[0].object_key }));

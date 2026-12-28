@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { ArrowRight, BookOpen, FileLock2, FolderHeart, Images, KeyRound, Users } from 'lucide-react';
 import type { ViewMode } from '../types';
 import type { ArchivistProjectSummary } from '../lib/archivistTypes';
+import { collectionRouteEvent } from '../lib/savedCollections';
+import { SavedCollectionCards, SavedIntakeCollection, savedCollectionLink, selectedSavedCollection } from './SavedIntakeCollections';
 
-function CollectionProjects({ userId, onOpenArchivist }: { userId: string; onOpenArchivist: () => void }) {
+function CollectionProjects({ userId, onOpenArchivist, showEmpty }: { userId: string; onOpenArchivist: () => void; showEmpty:boolean }) {
   const [projects, setProjects] = useState<ArchivistProjectSummary[]>([]);
   const [requestStatus, setRequestStatus] = useState<'loading' | 'done' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -36,6 +38,7 @@ function CollectionProjects({ userId, onOpenArchivist }: { userId: string; onOpe
       <button type="button" onClick={() => setAttempt(current => current + 1)} className="gold-beveled-btn mt-3 min-h-11 px-4 text-sm">Try again</button>
     </div>
   );
+  if (!projects.length && !showEmpty) return null;
   if (!projects.length) return (
     <div className="rounded-2xl border border-[#DFB260]/25 bg-[#160C28] p-5 sm:p-7">
       <FolderHeart aria-hidden="true" className="mb-4 h-7 w-7 text-[#F5D77F]" />
@@ -64,6 +67,48 @@ function CollectionProjects({ userId, onOpenArchivist }: { userId: string; onOpe
   );
 }
 
+function useCollectionNavigation() {
+  const [selected,setSelected] = useState(selectedSavedCollection);
+  useEffect(() => {
+    const sync = () => setSelected(selectedSavedCollection());
+    sync();
+    window.addEventListener('popstate',sync);
+    window.addEventListener(collectionRouteEvent,sync);
+    return () => {
+      window.removeEventListener('popstate',sync);
+      window.removeEventListener(collectionRouteEvent,sync);
+    };
+  },[]);
+  function navigate(id?: string, event?: MouseEvent<HTMLAnchorElement>) {
+    if (event && (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return;
+    event?.preventDefault();
+    const url = new URL(savedCollectionLink(id),window.location.href);
+    if (window.location.href !== url.href) window.history.pushState(window.history.state,'',url);
+    setSelected(id || null);
+    window.scrollTo({top:0,behavior:'instant'});
+  }
+  return { selected,navigate };
+}
+
+function CollectionsWorkspace({userId,onOpenArchivist}: {userId:string;onOpenArchivist:()=>void}) {
+  const {selected,navigate} = useCollectionNavigation();
+  const [savedPresence,setSavedPresence] = useState<'loading'|'empty'|'present'|'failed'>('loading');
+  const [notice,setNotice] = useState('');
+
+  if (selected) return <div key={selected}><SavedIntakeCollection id={selected} onBack={event => navigate(undefined,event)} onDeleted={() => {
+    setNotice('Collection removed. Its private copies are being deleted.');
+    navigate();
+  }} /></div>;
+
+  return (
+    <div className="space-y-4">
+      {notice && <p role="status" className="text-[#D8CCE8]">{notice}</p>}
+      <SavedCollectionCards onPresence={setSavedPresence} onOpen={(event,id) => { setNotice(''); navigate(id,event); }} />
+      <CollectionProjects userId={userId} onOpenArchivist={onOpenArchivist} showEmpty={savedPresence==='empty' || savedPresence==='failed'} />
+    </div>
+  );
+}
+
 export function ArchivistCollections({ userId, onOpenArchivist, onOpenMemories, onSignIn }: {
   userId: string | null;
   onOpenArchivist: () => void;
@@ -84,7 +129,7 @@ export function ArchivistCollections({ userId, onOpenArchivist, onOpenMemories, 
         )}
       </div>
       {userId
-        ? <div key={userId}><CollectionProjects userId={userId} onOpenArchivist={onOpenArchivist} /></div>
+        ? <div key={userId}><CollectionsWorkspace userId={userId} onOpenArchivist={onOpenArchivist} /></div>
         : <button type="button" onClick={onSignIn} className="gold-filled-btn min-h-11 px-4 text-sm">Sign in to see your collections</button>}
     </section>
   );

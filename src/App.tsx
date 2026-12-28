@@ -3,6 +3,7 @@ import { ViewMode, MemoryItem, LegacyLetter, MemorialShrine, WalletState, Heir, 
 import { INITIAL_MEMORIES, INITIAL_LETTERS, INITIAL_MEMORIALS, INITIAL_HEIRS, INITIAL_TRIGGER_CONFIG } from './data/mockData';
 import { setVaultItem, getVaultItem, removeVaultItem, safeSetLocalStorage } from './lib/storage';
 import { clearArchiveMasterPassphrase } from './lib/archiveMasterSession';
+import { collectionRouteEvent } from './lib/savedCollections';
 import { Navbar } from './components/Navbar';
 import { ArchivistUploadModal } from './components/ArchivistUploadModal';
 import { BackgroundImportProgress } from './components/BackgroundImportProgress';
@@ -283,11 +284,14 @@ export default function App() {
 
   function selectView(view: ViewMode) {
     const url = new URL(window.location.href);
+    const selectedCollection = url.searchParams.has('intakeCollection');
     url.searchParams.delete('archivistProject');
     url.searchParams.delete('intake');
+    url.searchParams.delete('intakeCollection');
     url.hash = view;
     if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url);
     setCurrentView(view);
+    if (view === 'collections' && selectedCollection) window.dispatchEvent(new Event(collectionRouteEvent));
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 

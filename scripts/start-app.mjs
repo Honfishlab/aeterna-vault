@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('../node_modules/vinext/dist/cli.js',import.meta.url));
 const app = spawn(process.execPath,[cli,'start',...process.argv.slice(2)],{stdio:'inherit'});
-const startWorker = process.env.ARCHIVIST_INTAKE_ENABLED === 'true';
+const startWorker = Boolean(process.env.INTAKE_WORKER_SECRET?.trim()) || process.env.ARCHIVIST_INTAKE_ENABLED === 'true';
 const workers = [app];
 if (startWorker) {
   workers.push(spawn(process.execPath,[fileURLToPath(new URL('./run-intake-worker.mjs',import.meta.url))],{stdio:'inherit'}));

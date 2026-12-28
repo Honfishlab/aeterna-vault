@@ -2,14 +2,17 @@ import { timingSafeEqual } from 'node:crypto';
 import { AbortMultipartUploadCommand, DeleteObjectsCommand, ListMultipartUploadsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { execute, query, withTransaction } from './db';
 import { intakeEnabled, intakeR2 } from './intakeR2';
+import { tickIntakeSave } from './intakeSaveWorker';
 import { tickIntakeProcessing } from './intakeProcessing';
 import { securityJson } from './vaultSecurityHttp';
 
 let busy = false;
 
 async function cleanIntake() {
-  await execute("UPDATE archivist_intake_projects SET state='deleting',updated_at=now()"
-    + " WHERE state NOT IN ('deleting','deleted') AND expires_at <= now()");
+  await execute("UPDATE archivist_intake_projects p SET state='deleting',updated_at=now()"
+    + " WHERE p.state NOT IN ('deleting','deleted') AND p.expires_at <= now()"
+    + " AND NOT EXISTS(SELECT 1 FROM archivist_saved_collections c"
+    + " WHERE c.source_project_id=p.id AND c.state NOT IN ('complete','deleted'))");
   const [project] = await query<{id:string}>(
     "SELECT id FROM archivist_intake_projects WHERE state='deleting'"
     + ' AND (sort_lease_until IS NULL OR sort_lease_until <= now()) ORDER BY updated_at LIMIT 1',
@@ -44,8 +47,9 @@ async function cleanIntake() {
 
 async function work() {
   try {
-    await cleanIntake();
-    await tickIntakeProcessing();
+    if (intakeEnabled()) await cleanIntake();
+    await tickIntakeSave();
+    if (intakeEnabled()) await tickIntakeProcessing();
   } catch (error) {
     console.error('Intake worker tick failed',error instanceof Error ? error.name : 'UnknownError');
   } finally {
@@ -60,7 +64,6 @@ export async function POST(request: Request) {
   if (!secret || auth.length !== expected.length || !timingSafeEqual(auth,expected)) {
     return securityJson({error:'Unauthorized.'},401);
   }
-  if (!intakeEnabled()) return securityJson({enabled:false});
   if (busy) return securityJson({enabled:true,busy:true});
   busy = true;
   void work();

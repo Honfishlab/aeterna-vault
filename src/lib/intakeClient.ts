@@ -3,6 +3,15 @@ import type { IntakeDeviceFile } from './intakeDeviceFiles';
 export type IntakeItemState = 'upload' | 'ready' | 'done' | 'duplicate' | 'excluded' | 'error';
 export type IntakeProjectState = 'upload' | 'queued' | 'processing' | 'review' | 'deleting' | 'deleted';
 
+export interface IntakeSave {
+  state: 'queued' | 'copying' | 'failed' | 'complete' | 'deleting';
+  copied: number;
+  items: number;
+  bytes: number;
+  collectionId: string;
+  error?: string | null;
+}
+
 export interface IntakeProject {
   id: string;
   title: string;
@@ -15,6 +24,7 @@ export interface IntakeProject {
   aiStatus?: 'pending' | 'running' | 'disabled' | 'unavailable' | 'complete' | 'partial';
   counts: Partial<Record<IntakeItemState, number>>;
   processed?: number;
+  save?: IntakeSave | null;
 }
 
 export interface IntakeItem {
@@ -38,11 +48,18 @@ export interface IntakeList {
   limits: { bytes: number; files: number };
 }
 
+export interface IntakeAlbum {
+  name: string;
+  count: number;
+  bytes: number;
+  previewId?: string | null;
+}
+
 export interface IntakeInventory {
   project: IntakeProject;
   items: IntakeItem[];
   total: number;
-  albums: { name: string; count: number }[];
+  albums: IntakeAlbum[];
 }
 
 interface IntakeUpload {

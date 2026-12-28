@@ -3,6 +3,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { authenticatedUser } from './auth';
 import { query, withTransaction } from './db';
 import { intakeEnabled, intakeR2 } from './intakeR2';
+import { changeIntakeSave, intakeSaveStatus } from './intakeSave';
 import { INTAKE_LIMITS, IntakeError, operateIntakeUpload, registerIntakeFiles } from './intakeUploads';
 import { isVaultOrigin, securityJson } from './vaultSecurityHttp';
 
@@ -51,7 +52,7 @@ async function present(project: ProjectRow) {
     [project.id],
   );
   const counts = Object.fromEntries(rows.map(row => [row.state,row.count]));
-  return {...project,counts,files:rows.reduce((sum,row) => sum+row.files,0),
+  return {...project,counts,save:await intakeSaveStatus(project.id),files:rows.reduce((sum,row) => sum+row.files,0),
     bytes:rows.reduce((sum,row) => sum+Number(row.bytes),0),
     processed:(counts.done || 0)+(counts.duplicate || 0)+(counts.excluded || 0)+(counts.error || 0)};
 }
@@ -71,14 +72,22 @@ async function detail(request: Request, project: ProjectRow) {
       + " ORDER BY CASE WHEN state='done' THEN 0 ELSE 1 END, COALESCE(album,''),path,id OFFSET $4 LIMIT $5",
     [project.id,album,status,offset,limit]),
     query<{total:number}>('SELECT count(*)::int AS total FROM archivist_intake_files' + filter,[project.id,album,status]),
-    query('SELECT album AS name,count(*)::int AS count FROM archivist_intake_files'
+    query('SELECT album AS name,count(*)::int AS count,sum(size)::float8 AS bytes FROM archivist_intake_files'
       + " WHERE project_id=$1 AND state='done' AND album IS NOT NULL GROUP BY album ORDER BY album LIMIT 1000",[project.id]),
     present(project),
   ]);
   return securityJson({project:summary,items,total:totals[0].total,albums});
 }
 
-async function update(owner: string, id: string, action: unknown) {
+async function update(owner: string, id: string, input: Record<string,unknown>) {
+  const {action} = input;
+  if (action === 'save' || action === 'retry-save' || action === 'cancel-save') {
+    await changeIntakeSave(owner,id,action,input.albums);
+    const [updated] = await query<ProjectRow>(
+      'SELECT ' + PROJECT_FIELDS + ' FROM archivist_intake_projects WHERE id=$1 AND user_id=$2',[id,owner],
+    );
+    return securityJson({project:await present(updated)});
+  }
   const updated = await withTransaction(async q => {
     const [project] = await q<ProjectRow & {expired:boolean; sortStartedAt:Date | null}>(
       'SELECT ' + PROJECT_FIELDS + ',expires_at <= now() AS expired,sort_started_at AS "sortStartedAt"'
@@ -87,6 +96,11 @@ async function update(owner: string, id: string, action: unknown) {
     if (!project) throw new IntakeError('Import project not found.',404);
     let change: string;
     if (action === 'delete') {
+      const [saving] = await q(
+        "SELECT 1 FROM archivist_saved_collections WHERE source_project_id=$1 AND state NOT IN ('complete','deleted') LIMIT 1",
+        [id],
+      );
+      if (saving) throw new IntakeError('Finish or cancel the private save before deleting the import.',409);
       change = "state='deleting'";
     } else if (action === 'extend') {
       if (project.expired || project.state !== 'review' || project.extended) {
@@ -175,7 +189,7 @@ async function handle(request: Request) {
       if (!fileId) return securityJson({files:await registerIntakeFiles(owner,id,body.files)});
       return securityJson(await operateIntakeUpload(owner,id,fileId,body.action,body.number));
     } else if (method === 'PATCH' && !section) {
-      return await update(owner,id,(await readJson(request)).action);
+      return await update(owner,id,await readJson(request));
     } else if (method === 'GET' && (!section || (section === 'preview' && fileId))) {
       const [project] = await query<ProjectRow>('SELECT ' + PROJECT_FIELDS
         + " FROM archivist_intake_projects WHERE id=$1 AND user_id=$2 AND state <> 'deleted'",[id,owner]);

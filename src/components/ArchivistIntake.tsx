@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, CloudUpload, FileText, FolderOpen, Image, Loader2, LockKeyhole, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CloudUpload, FileText, FolderOpen, Image, Loader2, LockKeyhole, Trash2 } from 'lucide-react';
 import { formatIntakeBytes, fromDrop, fromFilePicker, intakeFileKey, type IntakeDeviceFile } from '../lib/intakeDeviceFiles';
-import { IntakeRequestError, intakeProjectRoute, intakeRequest, intakeRoute, intakeWrite, uploadIntakeFiles, type IntakeInventory, type IntakeItem, type IntakeItemState, type IntakeList, type IntakeProject } from '../lib/intakeClient';
+import { IntakeRequestError, intakeProjectRoute, intakeRequest, intakeRoute, intakeWrite, uploadIntakeFiles, type IntakeAlbum, type IntakeInventory, type IntakeItem, type IntakeItemState, type IntakeList, type IntakeProject, type IntakeSave } from '../lib/intakeClient';
 
 const panel = 'rounded-2xl border border-[#d6ad70]/30 bg-[#1b122b]/95 p-5 sm:p-7';
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#f1d188] px-4 py-2.5 text-sm font-bold text-[#201326] hover:bg-[#f8dfa3] focus-visible:outline-offset-4 disabled:cursor-not-allowed disabled:opacity-55';
@@ -17,7 +17,9 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', tim
 const formatDate = (date?: string | null) => date && Number.isFinite(Date.parse(date)) ? dateFormat.format(new Date(date)) : '';
 const formatCount = (value: number) => value.toLocaleString();
 const running = (project?: IntakeProject) => project?.state === 'queued' || project?.state === 'processing' || project?.state === 'deleting';
+const saving = (save?: IntakeSave | null) => save?.state === 'queued' || save?.state === 'copying' || save?.state === 'deleting';
 const findError = (error: unknown) => error instanceof Error ? error.message : 'This step could not be completed. Try again.';
+type SaveChange = { action: 'save'; albums: string[] } | { action: 'retry-save' | 'cancel-save' };
 
 function ProjectForm({ submit, limits, busy }: { submit: (title: string, useAi: boolean) => void; limits: IntakeList['limits']; busy: boolean }) {
   const [useAi, setUseAi] = useState(false);
@@ -224,7 +226,99 @@ function ItemTile({ project, item }: { project: string; item: IntakeItem }) {
   </article>;
 }
 
-function IntakeReview({ project, inventory, album, status, page, update, loading }: {
+function AlbumSave({ project, albums, busy, error, change, clearError }: {
+  project: IntakeProject;
+  albums: IntakeAlbum[];
+  busy: boolean;
+  error: string;
+  change: (input: SaveChange) => void;
+  clearError: () => void;
+}) {
+  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const [search, setSearch] = useState('');
+  const { save } = project;
+  const selected = albums.filter(item => !excluded.has(item.name));
+  const totals = selected.reduce((sum, item) => ({ count: sum.count + item.count, bytes: sum.bytes + item.bytes }), { count: 0, bytes: 0 });
+  const query = search.trim().toLocaleLowerCase();
+  const visible = query ? albums.filter(item => item.name.toLocaleLowerCase().includes(query)) : albums;
+
+  function select(name: string, checked: boolean) {
+    clearError();
+    setExcluded(previous => {
+      const next = new Set(previous);
+      if (checked) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  if (save?.state === 'complete') {
+    return <section className="mt-5 rounded-xl border border-[#92cbb6]/40 bg-[#18243a] p-4 sm:p-5" aria-labelledby="intake-save-heading">
+      <h3 id="intake-save-heading" className="flex items-center gap-2 font-semibold text-[#e8fff1]"><Check size={18} aria-hidden="true" className="text-[#9ddac6]" /> Collection saved</h3>
+      <p className={lighter + ' mt-2'}>{formatCount(save.items)} {save.items === 1 ? 'file is' : 'files are'} in My Collections. The collection stays available after this temporary import is deleted.</p>
+      <a href={'/?intakeCollection=' + encodeURIComponent(save.collectionId) + '#collections'} className={primary + ' mt-4'}>Open saved collection <ArrowRight size={16} aria-hidden="true" /></a>
+    </section>;
+  }
+
+  if (save) {
+    const removing = save.state === 'deleting';
+    const failed = save.state === 'failed';
+    return <section className="mt-5 rounded-xl border border-[#d6ad70]/35 bg-[#160f23] p-4 sm:p-5" aria-labelledby="intake-save-heading">
+      <h3 id="intake-save-heading" className="font-semibold text-[#fff0d7]">{removing ? 'Canceling save' : failed ? 'Save needs attention' : 'Saving your collection'}</h3>
+      {error && <p className="mt-2 text-sm text-[#ffccd9]" role="alert">{error}</p>}
+      {removing ? <p className={lighter + ' mt-2'} role="status">Removing the copies created by this save. Your temporary import is still available.</p> : <>
+        <div className="mt-2">
+          <label htmlFor="intake-save-progress" className={lighter}>{formatCount(save.copied)} of {formatCount(save.items)} files saved</label>
+          <progress id="intake-save-progress" className="mt-2 block h-3 w-full accent-[#f1d188]" value={save.copied} max={save.items || 1} />
+        </div>
+        {failed ? <>
+          <p className={lighter + ' mt-3'} role="status">{save.error || 'The save paused. Retry with the same albums or cancel to change the selection.'}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={primary} disabled={busy} onClick={() => change({ action: 'retry-save' })}>Retry save</button>
+            <button type="button" className={secondary} disabled={busy} onClick={() => change({ action: 'cancel-save' })}>Cancel save</button>
+          </div>
+        </> : <>
+          <p className={lighter + ' mt-3'} role="status">You can leave this page while the Archivist saves your albums.</p>
+          <button type="button" className={secondary + ' mt-3'} disabled={busy} onClick={() => change({ action: 'cancel-save' })}>Cancel save</button>
+        </>}
+      </>}
+    </section>;
+  }
+
+  return <section className="mt-5 rounded-xl border border-[#d6ad70]/35 bg-[#160f23] p-4 sm:p-5" aria-labelledby="intake-save-heading">
+    <h3 id="intake-save-heading" className="font-semibold text-[#fff0d7]">Save albums to My Collections</h3>
+    <p className={lighter + ' mt-2'}>Choose the albums you want to keep in your private vault. Saved files count toward your vault storage.</p>
+    {albums.length > 0 ? <>
+      {albums.length > 8 && <label className="mt-3 grid max-w-sm gap-1 text-sm text-[#fff0d7]">Find an album
+        <input className={field} type="search" value={search} onChange={event => setSearch(event.target.value)} />
+      </label>}
+      <fieldset className="mt-3 min-w-0 space-y-2" disabled={busy}>
+        <legend className="text-sm font-semibold text-[#fff0d7]">Albums to keep</legend>
+        {visible.length ? <ul className="max-h-64 space-y-2 overflow-y-auto pr-1">
+          {visible.map(item => <li key={item.name}>
+            <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border border-[#d6ad70]/25 px-3 py-2 hover:border-[#d6ad70]/65">
+              <input type="checkbox" className="size-4 shrink-0 accent-[#f1d188]" aria-label={item.name} checked={!excluded.has(item.name)} onChange={event => select(item.name, event.target.checked)} />
+              {item.previewId && <img alt="" loading="lazy" className="size-9 shrink-0 rounded object-cover" src={intakeProjectRoute(project.id) + '/preview/' + encodeURIComponent(item.previewId)} />}
+              <span className="min-w-0">
+                <span className="block break-words text-sm font-medium text-[#fff0d7]">{item.name}</span>
+                <span className="block text-xs text-[#d4c2e2]">{formatCount(item.count)} {item.count === 1 ? 'file' : 'files'} · {formatIntakeBytes(item.bytes)}</span>
+              </span>
+            </label>
+          </li>)}
+        </ul> : <p className={lighter}>No albums match this search.</p>}
+      </fieldset>
+      {albums.length > 1 && <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={secondary} disabled={busy || selected.length === albums.length} onClick={() => { setExcluded(new Set()); clearError(); }}>Select all albums</button>
+        <button type="button" className={secondary} disabled={busy || selected.length === 0} onClick={() => { setExcluded(new Set(albums.map(item => item.name))); clearError(); }}>Clear selection</button>
+      </div>}
+      <p className={lighter + ' mt-3'} role="status">{formatCount(selected.length)} {selected.length === 1 ? 'album' : 'albums'} selected · {formatCount(totals.count)} {totals.count === 1 ? 'file' : 'files'} · {formatIntakeBytes(totals.bytes)}</p>
+      {error && <p className="mt-2 text-sm text-[#ffccd9]" role="alert">{error}</p>}
+      <button type="button" className={primary + ' mt-3'} disabled={busy || !selected.length} onClick={() => change({ action: 'save', albums: selected.map(item => item.name) })}>Save to My Collections <ArrowRight size={16} aria-hidden="true" /></button>
+    </> : <p className={lighter + ' mt-3'}>No albums are ready to save.</p>}
+  </section>;
+}
+
+function IntakeReview({ project, inventory, album, status, page, update, loading, busy, saveError, saveChange, clearSaveError }: {
   project: IntakeProject;
   inventory?: IntakeInventory;
   album: string;
@@ -232,6 +326,10 @@ function IntakeReview({ project, inventory, album, status, page, update, loading
   page: number;
   update: (album: string, state: string, page: number) => void;
   loading: boolean;
+  busy: boolean;
+  saveError: string;
+  saveChange: (input: SaveChange) => void;
+  clearSaveError: () => void;
 }) {
   const pages = Math.ceil((inventory?.total || 0) / pageSize);
   return <section className={panel} aria-labelledby="intake-review-title">
@@ -239,6 +337,7 @@ function IntakeReview({ project, inventory, album, status, page, update, loading
     <p className={lighter + ' mt-2'}>Browse suggested albums and check duplicates or files the Archivist set aside.</p>
     {project.aiStatus === 'unavailable' && <p className="mt-2 text-sm text-[#f9dea8]">AI captions were unavailable. The Archivist used your files’ dates, folders and descriptions.</p>}
     {project.aiStatus === 'partial' && <p className="mt-2 text-sm text-[#f9dea8]">AI captions are available for some of the selected previews.</p>}
+    {project.save !== undefined && (inventory?.project.id === project.id || project.save) && <AlbumSave project={project} albums={inventory?.albums || []} busy={busy} error={saveError} change={saveChange} clearError={clearSaveError} />}
     <div className="mt-4 flex flex-wrap gap-3">
       <label className="grid min-w-0 max-w-full gap-1 text-sm text-[#fff0d7]">Album
         <select className={field} value={album} onChange={event => update(event.target.value, status, 0)}>
@@ -285,7 +384,7 @@ function ProjectSummary({ project, busy, action }: { project: IntakeProject; bus
       {!confirmDelete
         ? <button className={secondary} type="button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={15} aria-hidden="true" /> Delete import</button>
         : <div className="w-full">
-          <p className={lighter}>Delete this project and its temporary copies?</p>
+          <p className={lighter}>{project.save?.state === 'complete' ? 'Delete this import and its temporary copies? Your saved collection will stay in My Collections.' : 'Delete this project and its temporary copies?'}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button className={secondary} type="button" disabled={busy} onClick={() => action('delete')}>Delete temporary copies</button>
             <button className={secondary} type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
@@ -311,6 +410,7 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(Boolean(selected));
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [notice, setNotice] = useState('');
   const project = inventory?.project.id === selected ? inventory.project : list.find(item => item.id === selected);
   const state = project?.state;
@@ -328,7 +428,7 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
         if (control.signal.aborted) return;
         setInventory(result);
         setList(previous => [result.project, ...previous.filter(item => item.id !== result.project.id)]);
-        if (running(result.project)) timer = window.setTimeout(() => void fetchInventory(), 2500);
+        if (running(result.project) || saving(result.project.save)) timer = window.setTimeout(() => void fetchInventory(), 2500);
       } catch (error) {
         if (control.signal.aborted) return;
         if (error instanceof IntakeRequestError && error.status === 404 && state === 'deleting') {
@@ -354,6 +454,7 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
     setPage(0);
     setNotice('');
     setError('');
+    setSaveError('');
     setLoading(Boolean(id));
     const url = new URL(window.location.href);
     url.searchParams.set('intake', id);
@@ -376,13 +477,13 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
     });
   }
 
-  async function act(operation: () => Promise<void>) {
+  async function act(operation: () => Promise<void>, report = setError) {
     if (busy) return;
     setBusy(true);
-    setError('');
+    report('');
     setNotice('');
     try { await operation(); }
-    catch (error) { setError(findError(error)); }
+    catch (error) { report(findError(error)); }
     finally { setBusy(false); }
   }
 
@@ -403,6 +504,16 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
       if (action === 'extend') setNotice('Review period extended.');
       if (changed.state === 'deleted') { choose(''); setNotice('Temporary import deleted.'); }
     });
+  }
+
+  async function changeSave(input: SaveChange) {
+    if (!project) return;
+    await act(async () => {
+      const { project: changed } = await intakeWrite<{ project: IntakeProject }>(intakeProjectRoute(project.id), 'PATCH', input);
+      setList(previous => previous.map(item => item.id === changed.id ? changed : item));
+      setInventory(current => current ? { ...current, project: changed } : undefined);
+      setVersion(value => value + 1);
+    }, setSaveError);
   }
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-12">
@@ -432,10 +543,10 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
           <h2 className={heading}><Loader2 size={21} aria-hidden="true" className="mr-2 inline animate-spin align-[-3px]" />{projectLabels[project.state]}</h2>
           <p className={lighter + ' mt-3'} role="status">{project.state === 'deleting' ? 'Your temporary copies are being removed.' : 'You can leave this page while the Archivist prepares your review.'}</p>
         </section>}
-        {project.state === 'review' && <IntakeReview project={project} inventory={inventory} album={album} status={status} page={page} update={update} loading={loading} />}
+        {project.state === 'review' && <IntakeReview project={project} inventory={inventory} album={album} status={status} page={page} update={update} loading={loading} busy={busy} saveError={saveError} saveChange={input => void changeSave(input)} clearSaveError={() => setSaveError('')} />}
         {project.state === 'deleted' && <p className={panel + ' ' + lighter} role="status">This temporary import has been deleted.</p>}
       </div>
-      <ProjectSummary project={project} busy={busy || sending} action={action => void change(action)} />
+      <ProjectSummary project={project} busy={busy || sending || saving(project.save)} action={action => void change(action)} />
     </div>}
   </div>;
 }
