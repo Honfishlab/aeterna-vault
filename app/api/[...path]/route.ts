@@ -16,7 +16,7 @@ import { rateLimit } from "../../../server/security";
 import { listPasskeys, passkeyPost } from "../../../server/passkeys";
 import { recoveryContact, recoveryPost } from "../../../server/vaultRecovery";
 import { managedRecoveryAvailable, protectArchiveKey, recoverManagedArchive } from "../../../server/managedArchiveRecovery";
-import { cachedLegacyArchiveCriteria, cachedLegacyArchiveJobId, enableLegacySignInRecovery, readLegacyArchiveCiphertext } from "../../../server/legacyArchiveRecovery";
+import { cachedLegacyArchiveCriteria, cachedLegacyArchiveJobId, enableLegacySignInRecovery, legacyArchiveEnrollmentJobId, readLegacyArchiveCiphertext } from "../../../server/legacyArchiveRecovery";
 import { isVaultOrigin } from "../../../server/vaultSecurityHttp";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -160,14 +160,14 @@ export async function GET(request: Request) {
       a.block_height AS "blockHeight",a.confirmations,a.error_message AS error,a.created_at AS "createdAt",a.confirmed_at AS "confirmedAt",
       m.id AS "privateMediaId",m.thumbnail_object_key IS NOT NULL AS "hasPrivateThumbnail",
       ${cachedArchive} AS "hasCachedArchiveCiphertext",
-      (${cachedArchive} AND $3::boolean AND a.legacy_managed_recovery_key IS NULL) AS "canEnableManagedRecovery",
+      (${cachedArchive} AND COALESCE(a.id=$3,false) AND a.legacy_managed_recovery_key IS NULL) AS "canEnableManagedRecovery",
       (a.legacy_managed_recovery_key IS NOT NULL AND a.status='confirmed' AND a.transaction_id IS NOT NULL
         AND a.encryption_metadata->>'keyManagement'='envelope-v1' AND a.encryption_metadata->>'schema'='2') AS "hasManagedRecovery"
       FROM arweave_storage_jobs a LEFT JOIN media_objects m
       ON m.id=a.media_object_id AND m.user_id=a.user_id AND m.status='ready' AND m.deleted_at IS NULL
       AND split_part(m.content_type,'/',1)=split_part(a.original_content_type,'/',1)
       WHERE a.user_id=$1 ORDER BY a.created_at DESC LIMIT 500`, [user.id, cachedLegacyArchiveJobId(),
-      user.role === 'Vault Owner' && managedRecoveryAvailable()]);
+      user.role === 'Vault Owner' ? legacyArchiveEnrollmentJobId() : null]);
     return json({configured:arweaveArchiveConfigured(),jobs});
   }
   if (route === "arweave/albums") {

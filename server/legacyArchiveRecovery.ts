@@ -21,8 +21,13 @@ export const cachedLegacyArchiveCriteria = `a.status='confirmed'
   AND a.r2_object_key='archives/' || a.user_id || '/' || a.id || '.bin'`;
 
 export function cachedLegacyArchiveJobId() {
-  const id = process.env.AETERNA_LEGACY_RECOVERY_JOB_ID?.trim();
+  const id = process.env.AETERNA_ARCHIVE_CIPHERTEXT_CACHE_JOB_ID?.trim();
   return id && JOB_ID.test(id) && r2Configured() ? id : null;
+}
+
+export function legacyArchiveEnrollmentJobId() {
+  const id = cachedLegacyArchiveJobId();
+  return id && id === process.env.AETERNA_LEGACY_RECOVERY_JOB_ID?.trim() && managedRecoveryAvailable() ? id : null;
 }
 
 type Archive = {
@@ -128,7 +133,7 @@ function matchesExistingEnvelope(archive: Archive, userId: string, candidate: Bu
 
 export async function enableLegacySignInRecovery(request: Request) {
   if (!isVaultOrigin(request)) return securityJson({ error: 'Use the Aeterna Vault website to continue.' }, 403);
-  const gatedId = cachedLegacyArchiveJobId();
+  const gatedId = legacyArchiveEnrollmentJobId();
   if (!gatedId) return notFound();
 
   try {
@@ -138,8 +143,6 @@ export async function enableLegacySignInRecovery(request: Request) {
     const input = await enrollmentInput(request);
     if (!input) return securityJson({ error: 'The archive recovery request is invalid.' }, 400);
     if (input.jobId !== gatedId) return notFound();
-    if (!managedRecoveryAvailable()) return securityJson({ error: 'Sign-in recovery is temporarily unavailable.' }, 503);
-
     const archive = await findArchive(gatedId, user.id);
     if (!archive || archive.payload_sha256 !== input.payloadHash) return notFound();
     const candidate = Buffer.from(input.fileKey, 'base64url');
