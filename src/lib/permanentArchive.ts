@@ -1,8 +1,17 @@
 const toBase64=(bytes:Uint8Array)=>{let value="";bytes.forEach(byte=>{value+=String.fromCharCode(byte)});return btoa(value)};
+const toBase64Url=(bytes:Uint8Array)=>toBase64(bytes).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const decode=(value:string)=>Uint8Array.from(atob(value),character=>character.charCodeAt(0));
 const hex=(buffer:ArrayBuffer)=>Array.from(new Uint8Array(buffer)).map(byte=>byte.toString(16).padStart(2,"0")).join("");
 export const MAX_PERMANENT_ARCHIVE_BYTES=100*1024*1024-32;
 export interface PermanentArchiveReceipt { jobId:string; payloadHash:string; encryptedBytes:number; status:"queued"; createdAt:string; receiptUrl:string; }
+export interface ArchiveEncryptionMetadata {
+  schema?: number;
+  salt?: string;
+  iv: string;
+  iterations?: number;
+  keyManagement?: string;
+  keyWrap?: { iv: string; ciphertext: string };
+}
 const HANDOFF_KEY="aeterna.pendingArchiveHandoffs";
 function rememberHandoff(receipt:PermanentArchiveReceipt,name:string,albumName?:string){try{const current=JSON.parse(localStorage.getItem(HANDOFF_KEY)||"[]");localStorage.setItem(HANDOFF_KEY,JSON.stringify([{...receipt,name,albumName:albumName||null},...current.filter((item:any)=>item?.jobId!==receipt.jobId)].slice(0,100)))}catch{} }
 function forgetHandoff(jobId:string){try{const current=JSON.parse(localStorage.getItem(HANDOFF_KEY)||"[]");localStorage.setItem(HANDOFF_KEY,JSON.stringify(current.filter((item:any)=>item?.jobId!==jobId)))}catch{} }
@@ -25,7 +34,7 @@ export async function queuePermanentArchive(file:File,passphrase:string | null,o
  try {
    if(passphrase===null){
      protection={encryptionMetadata:{schema:3,algorithm:'AES-256-GCM',keyManagement:'managed-v1',iv:toBase64(iv)},
-       managedFileKey:toBase64(rawFileKey).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+       managedFileKey:toBase64Url(rawFileKey)};
    }else{
      const salt=crypto.getRandomValues(new Uint8Array(16)),wrapIv=crypto.getRandomValues(new Uint8Array(12));
      const wrappedKey=await crypto.subtle.encrypt({name:'AES-GCM',iv:wrapIv},await masterKey(passphrase,salt),rawFileKey);
@@ -43,10 +52,47 @@ export async function queuePermanentArchive(file:File,passphrase:string | null,o
 }
 export async function linkPermanentArchive(jobId:string,mediaId:string,albumName?:string){const response=await fetch("/api/arweave/archive/link",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId,mediaId,albumName})}),body=await responseBody(response,"Permanent archive could not be linked to the operational copy.");if(!response.ok)throw new Error(body.error||"Permanent archive could not be linked.");forgetHandoff(jobId);return body;}
 export function downloadPermanentArchiveReceipt(jobId:string){window.open("/api/arweave/archive/receipt/"+encodeURIComponent(jobId),"_blank","noopener,noreferrer");}
-export async function decryptArchiveCipher(cipher:ArrayBuffer,metadata:any,passphrase:string){
- const salt=decode(metadata.salt),iv=decode(metadata.iv);let key:CryptoKey;
- if(metadata.keyManagement==="envelope-v1"&&metadata.keyWrap?.ciphertext){const kek=await masterKey(passphrase,salt,Number(metadata.iterations||310000)),raw=await crypto.subtle.decrypt({name:"AES-GCM",iv:decode(metadata.keyWrap.iv)},kek,decode(metadata.keyWrap.ciphertext));key=await crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["decrypt"])}else{key=await masterKey(passphrase,salt,Number(metadata.iterations||310000))}
- return crypto.subtle.decrypt({name:"AES-GCM",iv},key,cipher);
+export async function decryptArchiveCipher(
+  cipher: ArrayBuffer, metadata: ArchiveEncryptionMetadata, passphrase: string, onAuthenticatedFileKey?: (fileKey: Uint8Array) => void,
+) {
+  if (typeof metadata.salt !== 'string') throw new Error('The archive encryption record is incomplete.');
+  const iv = decode(metadata.iv);
+  const key = await masterKey(passphrase, decode(metadata.salt), Number(metadata.iterations || 310000));
+  if (metadata.keyManagement !== 'envelope-v1' || !metadata.keyWrap?.ciphertext) {
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);
+  }
+  const wrapped = metadata.keyWrap;
+  const raw = new Uint8Array(await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: decode(wrapped.iv) }, key, decode(wrapped.ciphertext),
+  ));
+  try {
+    const fileKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, fileKey, cipher);
+    // The callback can copy this view while it is valid. The original is cleared on return.
+    if (metadata.schema === 2 && raw.length === 32) onAuthenticatedFileKey?.(raw);
+    return plaintext;
+  } finally {
+    raw.fill(0);
+  }
+}
+
+export async function enableArchiveSignInRecovery(jobId: string, payloadHash: string, fileKey: Uint8Array, signal: AbortSignal) {
+  let encoded: string;
+  try {
+    signal.throwIfAborted();
+    if (fileKey.byteLength !== 32) throw new Error('Reopen this video before enabling sign-in recovery.');
+    encoded = toBase64Url(fileKey);
+  } finally {
+    fileKey.fill(0);
+  }
+  const response = await fetch('/api/arweave/archive/enable-sign-in-recovery', {
+    method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId, fileKey: encoded, payloadHash }), signal,
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(typeof result?.error === 'string' ? result.error : 'Sign-in recovery could not be enabled.');
+  }
 }
 export async function decryptManagedArchiveCipher(cipher:ArrayBuffer,jobId:string,iv:string,signal?:AbortSignal){
  const response=await fetch('/api/arweave/archive/recovery-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId}),signal});

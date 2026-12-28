@@ -23,7 +23,7 @@ function recoveryKeys() {
 export const managedRecoveryAvailable = () => Boolean(recoveryKeys());
 
 interface Context { userId: string; jobId: string; payloadHash: string; }
-interface ProtectedFileKey { version: string; iv: string; ciphertext: string; tag: string; }
+export interface ProtectedFileKey { version: string; iv: string; ciphertext: string; tag: string; }
 const associatedData = (context: Context, version: string) => Buffer.from(JSON.stringify([mode, version, context.userId, context.jobId, context.payloadHash]), 'utf8');
 
 export function protectArchiveKey(fileKey: unknown, context: Context): ProtectedFileKey | null {
@@ -58,12 +58,16 @@ export async function recoverManagedArchive(request: Request, jobId: unknown) {
   const user = await authenticatedUser(request);
   if (!user) return securityJson({ error: 'Sign in to open this archive.' }, 401);
   if (typeof jobId !== 'string' || jobId.length > 128) return securityJson({ error: 'Archive not found.' }, 404);
-  const [archive] = await query<{ managed_recovery_key: ProtectedFileKey; payload_sha256: string }>(`SELECT managed_recovery_key,payload_sha256
+  const [archive] = await query<{ recovery_key: ProtectedFileKey; payload_sha256: string }>(`SELECT payload_sha256,
+    CASE WHEN encryption_metadata->>'keyManagement'='managed-v1' THEN managed_recovery_key
+      ELSE legacy_managed_recovery_key END AS recovery_key
     FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2 AND status='confirmed' AND transaction_id IS NOT NULL
-      AND managed_recovery_key IS NOT NULL AND encryption_metadata->>'keyManagement'='managed-v1'`, [jobId, user.id]);
+      AND ((managed_recovery_key IS NOT NULL AND encryption_metadata->>'keyManagement'='managed-v1')
+        OR (legacy_managed_recovery_key IS NOT NULL AND encryption_metadata->>'keyManagement'='envelope-v1'
+          AND encryption_metadata->>'schema'='2'))`, [jobId, user.id]);
   if (!archive) return securityJson({ error: 'Managed recovery is unavailable for this archive.' }, 404);
   try {
-    const key = openProtectedArchiveKey(archive.managed_recovery_key, { userId: user.id, jobId, payloadHash: archive.payload_sha256 });
+    const key = openProtectedArchiveKey(archive.recovery_key, { userId: user.id, jobId, payloadHash: archive.payload_sha256 });
     await execute("INSERT INTO audit_events(user_id,event_type,entity_type,entity_id) VALUES($1,'archive.recovery_opened','archive',$2)", [user.id, jobId]);
     return securityJson({ key });
   } catch { return securityJson({ error: 'Archive recovery is temporarily unavailable.' }, 503); }

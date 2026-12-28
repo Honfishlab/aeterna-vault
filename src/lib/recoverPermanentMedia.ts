@@ -1,4 +1,4 @@
-import { decryptArchiveCipher, decryptManagedArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES } from './permanentArchive';
+import { decryptArchiveCipher, decryptManagedArchiveCipher, MAX_PERMANENT_ARCHIVE_BYTES, type ArchiveEncryptionMetadata } from './permanentArchive';
 
 const RANGE_BYTES = 2 * 1024 * 1024;
 const RANGED_DOWNLOAD_THRESHOLD = 8 * 1024 * 1024;
@@ -16,13 +16,10 @@ export interface PermanentRecoveryMedia {
   payloadHash: string;
   privateMediaId?: string | null;
   hasPrivateThumbnail?: boolean;
-  encryptionMetadata: {
-    salt: string;
-    iv: string;
-    iterations?: number;
-    keyManagement?: string;
-    keyWrap?: { iv: string; ciphertext: string };
-  };
+  hasCachedArchiveCiphertext?: boolean;
+  canEnableManagedRecovery?: boolean;
+  hasManagedRecovery?: boolean;
+  encryptionMetadata: ArchiveEncryptionMetadata;
 }
 
 async function readCipherBytes(response: Response, bytes: Uint8Array, signal: AbortSignal, onBytesRead?: (offset: number) => void) {
@@ -54,10 +51,13 @@ async function verifyCipherHash(bytes: ArrayBuffer, hash: string, signal: AbortS
   if (actual !== hash.toLowerCase()) throw new Error('The download did not match its archive receipt.');
 }
 
-async function verifiedCipher(url: string, size: number, hash: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+async function verifiedCipher(url: string, size: number, hash: string, signal: AbortSignal, onProgress: (percent: number) => void, privateCache = false) {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
-  const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: requestSignal });
-  if (!response.ok) {
+  const response = await fetch(url, {
+    credentials: privateCache ? 'same-origin' : 'omit', referrerPolicy: 'no-referrer', signal: requestSignal,
+    cache: privateCache ? 'no-store' : 'default', redirect: privateCache ? 'error' : 'follow',
+  });
+  if (!response.ok || (privateCache && response.status !== 200)) {
     await response.body?.cancel().catch(() => {});
     throw new Error('The gateway could not serve this archive.');
   }
@@ -126,7 +126,10 @@ export class ArchivePassphraseError extends Error {
   constructor() { super('Enter the original passphrase for this archive.'); }
 }
 
-export async function openPermanentMedia(record: PermanentRecoveryMedia, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+export async function openPermanentMedia(
+  record: PermanentRecoveryMedia, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void,
+  options: { useOriginalPassphrase?: boolean; onAuthenticatedFileKey?: (fileKey: Uint8Array) => void } = {},
+) {
   const size = Number(record.sizeBytes);
   if (!/^[A-Za-z0-9_-]{43}$/.test(record.transactionId) || !/^[a-f\d]{64}$/i.test(record.payloadHash) ||
       !Number.isSafeInteger(size) || size <= 16 || size > MAX_PERMANENT_ARCHIVE_BYTES + 32) {
@@ -134,7 +137,17 @@ export async function openPermanentMedia(record: PermanentRecoveryMedia, passphr
   }
   const gateways = [`https://arweave.net/raw/${record.transactionId}`, `https://ardrive.net/${record.transactionId}`];
   let cipher: ArrayBuffer | undefined;
-  if (size > RANGED_DOWNLOAD_THRESHOLD) {
+  if (record.hasCachedArchiveCiphertext === true) {
+    signal.throwIfAborted();
+    onProgress(0);
+    try {
+      const cached = `/api/arweave/archive/cached-ciphertext/${encodeURIComponent(record.id)}`;
+      cipher = await verifiedCipher(cached, size, record.payloadHash, signal, onProgress, true);
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+  if (!cipher && size > RANGED_DOWNLOAD_THRESHOLD) {
     signal.throwIfAborted();
     onProgress(0);
     try {
@@ -156,13 +169,21 @@ export async function openPermanentMedia(record: PermanentRecoveryMedia, passphr
   }
   if (!cipher) throw new Error('This file could not be verified from Arweave. Try again in a moment.');
   signal.throwIfAborted();
-  if (record.encryptionMetadata?.keyManagement === 'managed-v1') {
+  if (record.encryptionMetadata?.keyManagement === 'managed-v1' ||
+      (record.hasManagedRecovery === true && !options.useOriginalPassphrase)) {
     const plain = await decryptManagedArchiveCipher(cipher, record.id, record.encryptionMetadata.iv, signal);
     signal.throwIfAborted();
     return new Blob([plain], { type: record.contentType });
   }
   try {
-    const plain = await decryptArchiveCipher(cipher, record.encryptionMetadata, passphrase);
+    const fileKeyCallback = options.onAuthenticatedFileKey;
+    const captureKey = record.canEnableManagedRecovery === true && !record.hasManagedRecovery && fileKeyCallback
+      ? (fileKey: Uint8Array) => {
+          signal.throwIfAborted();
+          fileKeyCallback(fileKey);
+        }
+      : undefined;
+    const plain = await decryptArchiveCipher(cipher, record.encryptionMetadata, passphrase, captureKey);
     signal.throwIfAborted();
     return new Blob([plain], { type: record.contentType });
   } catch {

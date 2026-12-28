@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Archive, Download, Film, Image, Lock, Play } from 'lucide-react';
 import { clearArchiveMasterPassphrase, getArchiveMasterPassphrase, setArchiveMasterPassphrase } from '../lib/archiveMasterSession';
+import { enableArchiveSignInRecovery } from '../lib/permanentArchive';
 import { ArchivePassphraseError, captureVideoThumbnail, openPermanentMedia, type PermanentRecoveryMedia } from '../lib/recoverPermanentMedia';
 
 const archiveDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -10,33 +11,55 @@ const recoveryKeyLink = '/recover#archive';
 const isVideo = (record: PermanentRecoveryMedia) => /^video\//i.test(record.contentType);
 const supportedMedia = /^(video\/(mp4|webm|ogg|quicktime)|image\/(jpeg|png|webp|gif|avif|bmp))$/i;
 
-function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentRecoveryMedia; close: () => void; vaultUnlocked: boolean }) {
+function ArchiveUnlock({ record, close, vaultUnlocked, onManaged }: {
+  record: PermanentRecoveryMedia; close: () => void; vaultUnlocked: boolean; onManaged: (id: string) => void;
+}) {
   const pending = useRef<AbortController | null>(null);
+  const enrolling = useRef<AbortController | null>(null);
+  const authenticatedFileKey = useRef<Uint8Array | null>(null);
   const urls = useRef<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [askForOriginal, setAskForOriginal] = useState(false);
+  const [useOriginalPassphrase, setUseOriginalPassphrase] = useState(false);
   const [media, setMedia] = useState<{ source: string; thumbnail?: string }>();
   const [playing, setPlaying] = useState(false);
+  const [playbackVerified, setPlaybackVerified] = useState(false);
+  const [enrollment, setEnrollment] = useState<'idle' | 'saving' | 'enabled'>('idle');
   const video = isVideo(record);
-  const managed = record.encryptionMetadata?.keyManagement === 'managed-v1';
+  const nativeManaged = record.encryptionMetadata?.keyManagement === 'managed-v1';
+  const managed = nativeManaged || (record.hasManagedRecovery === true && !useOriginalPassphrase);
+  const canEnable = video && !managed && !record.hasManagedRecovery && record.canEnableManagedRecovery === true &&
+    record.encryptionMetadata?.schema === 2 && record.encryptionMetadata.keyManagement === 'envelope-v1';
 
   useEffect(() => () => {
     pending.current?.abort();
+    enrolling.current?.abort();
+    authenticatedFileKey.current?.fill(0);
+    authenticatedFileKey.current = null;
     urls.current.forEach(url => URL.revokeObjectURL(url));
     urls.current = [];
   }, []);
 
+  function clearFileKey() {
+    authenticatedFileKey.current?.fill(0);
+    authenticatedFileKey.current = null;
+  }
+
   async function unlock(passphrase: string, useForSession: boolean) {
     if (pending.current || (!managed && !passphrase)) return;
+    clearFileKey();
     setError('');
     setProgress(0);
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
     try {
-      const blob = await openPermanentMedia(record, passphrase, signal, setProgress);
+      const blob = await openPermanentMedia(record, passphrase, signal, setProgress, {
+        useOriginalPassphrase,
+        onAuthenticatedFileKey: canEnable ? fileKey => { authenticatedFileKey.current = fileKey.slice(); } : undefined,
+      });
       signal.throwIfAborted();
       const source = URL.createObjectURL(blob);
       urls.current.push(source);
@@ -47,6 +70,7 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
       setMedia({ source, thumbnail });
       if (useForSession && !getArchiveMasterPassphrase()) setArchiveMasterPassphrase(passphrase);
     } catch (reason) {
+      clearFileKey();
       if (!signal.aborted) {
         if (reason instanceof ArchivePassphraseError) setAskForOriginal(true);
         setError(reason instanceof Error ? reason.message : 'This file could not be opened.');
@@ -56,6 +80,30 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
         pending.current = null;
         setProgress(null);
       }
+    }
+  }
+
+  async function enableSignIn() {
+    const fileKey = authenticatedFileKey.current;
+    if (!canEnable || !playbackVerified || !fileKey || enrolling.current) return;
+    authenticatedFileKey.current = null;
+    const controller = new AbortController();
+    enrolling.current = controller;
+    setError('');
+    setEnrollment('saving');
+    try {
+      await enableArchiveSignInRecovery(record.id, record.payloadHash, fileKey, controller.signal);
+      controller.signal.throwIfAborted();
+      onManaged(record.id);
+      setEnrollment('enabled');
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        setPlaybackVerified(false);
+        setEnrollment('idle');
+        setError((reason instanceof Error ? reason.message : 'Sign-in recovery could not be enabled.') + ' Reopen this video to try again.');
+      }
+    } finally {
+      enrolling.current = null;
     }
   }
 
@@ -71,24 +119,37 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
 
   if (media) return <>
     {!video ? <img className="max-h-96 w-full bg-[#10091b] object-contain" src={media.source} alt={record.name} /> :
-      playing ? <video aria-label={record.name} className="aspect-video w-full bg-[#10091b] object-contain" controls playsInline autoPlay src={media.source} poster={media.thumbnail} />
+      playing ? <video aria-label={record.name} className="aspect-video w-full bg-[#10091b] object-contain" controls playsInline autoPlay src={media.source} poster={media.thumbnail}
+        onTimeUpdate={event => {
+          const player = event.currentTarget;
+          if (!playbackVerified && authenticatedFileKey.current && !player.paused && !player.seeking && player.currentTime > 0) setPlaybackVerified(true);
+        }}
+        onError={() => {
+          clearFileKey();
+          setPlaybackVerified(false);
+          setError('This browser could not play the video. You can download the verified file.');
+        }} />
       : <Cover label={`Play ${record.name}`} video thumbnail={media.thumbnail} name={record.name} onClick={() => setPlaying(true)} />}
     <div className="flex flex-wrap items-center gap-3 p-4">
       <a className="gold-filled-btn inline-flex items-center gap-2 px-3 py-2 text-sm" href={media.source} download={record.name}><Download aria-hidden="true" size={16} />Download {video ? 'video' : 'photo'}</a>
+      {canEnable && (playbackVerified || enrollment === 'saving') && <button type="button" className="gold-beveled-btn px-3 py-2 text-sm disabled:opacity-50"
+        disabled={enrollment === 'saving'} onClick={() => void enableSignIn()}>{enrollment === 'saving' ? 'Enabling sign-in recovery…' : 'Enable sign-in recovery'}</button>}
       <button type="button" className="gold-beveled-btn px-3 py-2 text-sm" onClick={close}>Close archive</button>
+      {enrollment === 'enabled' && <p className="w-full text-sm text-[#fff2a8]" role="status">Sign-in recovery enabled for this video.</p>}
+      {error && <p className="w-full text-sm text-rose-200" role="alert">{error}</p>}
     </div>
   </>;
 
-  const useVault = !managed && vaultUnlocked && !askForOriginal;
+  const useVault = !managed && vaultUnlocked && !askForOriginal && !useOriginalPassphrase;
   return <form onSubmit={submit} className="space-y-3 border-t border-[#dfb260]/25 p-4">
     {!managed && !useVault && <>
-      <label className="block text-sm text-[#fff2a8]" htmlFor={`passphrase-${record.id}`}>{vaultUnlocked ? 'Original passphrase for this file' : 'Vault passphrase'}</label>
+      <label className="block text-sm text-[#fff2a8]" htmlFor={`passphrase-${record.id}`}>{vaultUnlocked || useOriginalPassphrase ? 'Original passphrase for this file' : 'Vault passphrase'}</label>
       <input ref={input} id={`passphrase-${record.id}`} autoFocus required autoComplete="off" spellCheck={false} disabled={progress !== null}
         className="w-full rounded-lg border border-[#a181bd] bg-[#120b21] px-3 py-2 text-[#fff2a8]" type="password" />
       {!vaultUnlocked && <a href={recoveryKeyLink} className="inline-block text-sm text-[#f5d77f] underline">Use a saved recovery key</a>}
     </>}
     {progress !== null && <div className="space-y-1" role="status">
-      <p className="text-sm">{progress < 100 ? 'Downloading encrypted copy from Arweave…' : 'Verifying and opening archive…'}</p>
+      <p className="text-sm">{progress < 100 ? (record.hasCachedArchiveCiphertext ? 'Downloading encrypted archive…' : 'Downloading encrypted copy from Arweave…') : 'Verifying and opening archive…'}</p>
       <progress aria-label="Encrypted archive download" className="w-full" max={100} value={progress} />
     </div>}
     {error && <p className="text-sm text-rose-200" role="alert">{error}</p>}
@@ -96,6 +157,10 @@ function ArchiveUnlock({ record, close, vaultUnlocked }: { record: PermanentReco
       {useVault ? <button type="button" className="gold-filled-btn px-3 py-2 text-sm disabled:opacity-50" disabled={progress !== null}
         onClick={() => void unlock(getArchiveMasterPassphrase(), false)}>Open with vault passphrase</button>
         : <button type="submit" className="gold-filled-btn px-3 py-2 text-sm disabled:opacity-50" disabled={progress !== null}>Open archive</button>}
+      {managed && !nativeManaged && error && <button type="button" className="gold-beveled-btn px-3 py-2 text-sm" onClick={() => {
+        setUseOriginalPassphrase(true);
+        setError('');
+      }}>Use original passphrase</button>}
       <button type="button" className="gold-beveled-btn px-3 py-2 text-sm" onClick={close}>Cancel</button>
     </div>
   </form>;
@@ -132,6 +197,12 @@ export default function FamilyRecoveryView() {
   const [library, setLibrary] = useState<Library>('loading');
   const [active, setActive] = useState<{ id: string; source: 'private' | 'archive' }>();
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
+
+  function markManagedRecovery(id: string) {
+    setLibrary(current => typeof current === 'object'
+      ? { media: current.media.map(item => item.id === id ? { ...item, hasManagedRecovery: true, canEnableManagedRecovery: false } : item) }
+      : current);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -195,7 +266,7 @@ export default function FamilyRecoveryView() {
                 {Number.isFinite(date.getTime()) && <p className="text-sm text-[#d0bddf]">Archived <time dateTime={date.toISOString()}>{archiveDate.format(date)}</time></p>}
                 {mediaUrl && source !== 'archive' && <button type="button" className="text-sm text-[#f5d77f] underline" onClick={openArchive}>Open Arweave copy</button>}
               </div>
-              {source === 'archive' && <ArchiveUnlock record={record} close={close} vaultUnlocked={vaultUnlocked} />}
+              {source === 'archive' && <ArchiveUnlock record={record} close={close} vaultUnlocked={vaultUnlocked} onManaged={markManagedRecovery} />}
             </article>;
           })}
         </div>)}
