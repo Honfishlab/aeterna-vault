@@ -6,10 +6,12 @@ export const MAX_PERMANENT_ARCHIVE_BYTES=100*1024*1024-32;
 export interface PermanentArchiveReceipt { jobId:string; payloadHash:string; encryptedBytes:number; status:"queued"; createdAt:string; receiptUrl:string; }
 export interface ArchiveEncryptionMetadata {
   schema?: number;
+  algorithm?: string;
   salt?: string;
   iv: string;
   iterations?: number;
   keyManagement?: string;
+  kdf?: string;
   keyWrap?: { iv: string; ciphertext: string };
 }
 const HANDOFF_KEY="aeterna.pendingArchiveHandoffs";
@@ -17,7 +19,21 @@ function rememberHandoff(receipt:PermanentArchiveReceipt,name:string,albumName?:
 function forgetHandoff(jobId:string){try{const current=JSON.parse(localStorage.getItem(HANDOFF_KEY)||"[]");localStorage.setItem(HANDOFF_KEY,JSON.stringify(current.filter((item:any)=>item?.jobId!==jobId)))}catch{} }
 export function pendingPermanentArchiveHandoffs():Array<PermanentArchiveReceipt&{name:string;albumName?:string|null}>{try{const value=JSON.parse(localStorage.getItem(HANDOFF_KEY)||"[]");return Array.isArray(value)?value:[]}catch{return []}}
 async function responseBody(response:Response,fallback:string){const text=await response.text();if(!text)return {error:fallback};try{return JSON.parse(text)}catch{return {error:text.slice(0,300)||fallback}}}
-async function masterKey(passphrase:string,salt:Uint8Array,iterations=310000){const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(passphrase),"PBKDF2",false,["deriveKey"]);return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations,hash:"SHA-256"},material,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
+async function archivePassphraseMaterial(passphrase: string, usage: 'deriveKey' | 'deriveBits') {
+  const encoded = new TextEncoder().encode(passphrase);
+  try { return await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, [usage]); }
+  finally { encoded.fill(0); }
+}
+
+async function masterKey(passphrase: string, salt: Uint8Array, iterations = 310000) {
+  const material = await archivePassphraseMaterial(passphrase, 'deriveKey');
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+async function decryptKeyWrap(wrapped: { iv: Uint8Array<ArrayBuffer>; ciphertext: Uint8Array<ArrayBuffer> }, key: CryptoKey) {
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: wrapped.iv }, key, wrapped.ciphertext));
+}
 export async function managedArchiveRecoveryAvailable() {
  const response=await fetch('/api/arweave/archive/recovery-options',{cache:'no-store'});
  return response.ok && (await response.json()).managed === true;
@@ -62,9 +78,7 @@ export async function decryptArchiveCipher(
     return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);
   }
   const wrapped = metadata.keyWrap;
-  const raw = new Uint8Array(await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: decode(wrapped.iv) }, key, decode(wrapped.ciphertext),
-  ));
+  const raw = await decryptKeyWrap({ iv: decode(wrapped.iv), ciphertext: decode(wrapped.ciphertext) }, key);
   try {
     const fileKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, fileKey, cipher);
@@ -73,6 +87,70 @@ export async function decryptArchiveCipher(
     return plaintext;
   } finally {
     raw.fill(0);
+  }
+}
+
+export class LegacyArchivePassphraseMismatch extends Error {
+  constructor() { super('The passphrase did not match this archive.'); }
+}
+
+async function checkArchiveCredential<T>(verification: Promise<T>, signal: AbortSignal) {
+  try { return await verification; }
+  catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof DOMException && error.name === 'OperationError') throw new LegacyArchivePassphraseMismatch();
+    throw error;
+  }
+}
+
+export async function enableLegacyArchiveWithPassphrase(
+  archive: { id: string; payloadHash: string; encryptionMetadata: ArchiveEncryptionMetadata }, passphrase: string, signal: AbortSignal,
+  readCiphertext: () => Promise<ArrayBuffer>,
+) {
+  signal.throwIfAborted();
+  const { id, payloadHash, encryptionMetadata: metadata } = archive;
+  const iterations = metadata.iterations ?? 310000;
+  if (typeof metadata.salt !== 'string' || !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 1_000_000) {
+    throw new Error('The archive encryption record could not be verified.');
+  }
+  const salt = decode(metadata.salt);
+  if (salt.length !== 16 || toBase64(salt) !== metadata.salt) {
+    throw new Error('The archive encryption record could not be verified.');
+  }
+  const envelope = metadata.schema === 2 && metadata.keyManagement === 'envelope-v1'
+    && typeof metadata.keyWrap?.iv === 'string' && typeof metadata.keyWrap.ciphertext === 'string';
+  const direct = metadata.schema === undefined && metadata.keyManagement === undefined && !metadata.keyWrap
+    && metadata.algorithm === 'AES-256-GCM' && metadata.iterations === 310000 && typeof metadata.iv === 'string';
+  if (!envelope && !direct) {
+    throw new Error('The archive encryption record could not be verified.');
+  }
+  let fileKey: Uint8Array | undefined;
+  try {
+    if (envelope) {
+      const wrapped = { iv: decode(metadata.keyWrap!.iv), ciphertext: decode(metadata.keyWrap!.ciphertext) };
+      if (wrapped.iv.length !== 12 || wrapped.ciphertext.length !== 48) {
+        throw new Error('The archive encryption record could not be verified.');
+      }
+      const key = await masterKey(passphrase, salt, iterations);
+      signal.throwIfAborted();
+      fileKey = await checkArchiveCredential(decryptKeyWrap(wrapped, key), signal);
+    } else {
+      const iv = decode(metadata.iv);
+      if (iv.length !== 12 || toBase64(iv) !== metadata.iv) throw new Error('The archive encryption record could not be verified.');
+      const ciphertext = await readCiphertext();
+      signal.throwIfAborted();
+      const material = await archivePassphraseMaterial(passphrase, 'deriveBits');
+      fileKey = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material, 256));
+      signal.throwIfAborted();
+      const key = await crypto.subtle.importKey('raw', fileKey, { name: 'AES-GCM' }, false, ['decrypt']);
+      signal.throwIfAborted();
+      const plaintext = await checkArchiveCredential(crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext), signal);
+      new Uint8Array(plaintext).fill(0);
+    }
+    // The server independently authenticates the original ciphertext before it saves this file key.
+    await enableArchiveSignInRecovery(id, payloadHash, fileKey, signal);
+  } finally {
+    fileKey?.fill(0);
   }
 }
 

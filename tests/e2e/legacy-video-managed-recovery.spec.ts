@@ -152,3 +152,136 @@ test("enrolls the existing legacy video only after playback and an explicit owne
     await fresh.close();
   }
 });
+
+test("uses one passphrase to enroll only matching, verified older archives", async ({ page, browser, baseURL }) => {
+  test.setTimeout(60_000);
+  const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMSQAAAAASUVORK5CYII=", "base64");
+  const video = await syntheticVideo(page);
+  const managed = new Set<string>();
+  const enrollmentRequests: unknown[] = [];
+  const arweaveWrites: string[] = [];
+  const candidatePages: Array<string | null> = [];
+  const recoveryRequests: string[] = [];
+  const fixtures = [
+    ["photo.png", "image/png", photo, passphrase],
+    ["video.webm", "video/webm", video, passphrase],
+    ["different.png", "image/png", photo, "Another synthetic archive passphrase"],
+    ["unavailable.png", "image/png", photo, passphrase],
+    ["already-enabled.png", "image/png", photo, passphrase],
+    ["direct.png", "image/png", photo, passphrase, "direct"],
+    ["direct-different.png", "image/png", photo, "A separate synthetic archive passphrase", "direct"],
+  ] as const;
+  const files = fixtures.map(([name, contentType, original, phrase, format], index) => {
+    const id = `8b9a09c2-0e95-4e54-80be-00000000000${index}`;
+    const fileIv = Buffer.alloc(12, 80 + index);
+    const fileWrapIv = Buffer.alloc(12, 92 + index);
+    const fileSalt = Buffer.alloc(16, 40 + index);
+    const passphraseKey = pbkdf2Sync(phrase, fileSalt, 310000, 32, "sha256");
+    const fileKey = format === "direct" ? passphraseKey : Buffer.alloc(32, 58 + index);
+    const encrypted = seal(original, fileKey, fileIv);
+    const common = {
+      algorithm: "AES-256-GCM", kdf: "PBKDF2-SHA256", iterations: 310000,
+      salt: fileSalt.toString("base64"), iv: fileIv.toString("base64"),
+    };
+    const fileMetadata = format === "direct" ? common : {
+      ...common, schema: 2, keyManagement: "envelope-v1",
+      keyWrap: { iv: fileWrapIv.toString("base64"), ciphertext: seal(fileKey, passphraseKey, fileWrapIv).toString("base64") },
+    };
+    const record = {
+      id, name: name as string, contentType: contentType as string, status: "confirmed", createdAt,
+      transactionId: String.fromCharCode(65 + index).repeat(43), payloadHash: hash(encrypted),
+      sizeBytes: encrypted.length, encryptionMetadata: fileMetadata, privateMediaId: `private-${index}`, hasPrivateThumbnail: true,
+    };
+    return { record, fileKey, encrypted, direct: format === "direct" };
+  });
+  managed.add(files[4].record.id);
+
+  async function mockArchives(target: Page) {
+    await target.route("**/api/arweave/archive/jobs", route => route.fulfill({ json: {
+      jobs: files.map(({ record }) => ({
+        ...record, hasManagedRecovery: managed.has(record.id), hasCachedArchiveCiphertext: managed.has(record.id),
+      })),
+    } }));
+    await target.route(/\/api\/arweave\/archive\/legacy-recovery-candidates(?:\?.*)?$/, route => {
+      const after = new URL(route.request().url()).searchParams.get("after");
+      candidatePages.push(after);
+      const candidates = files.map(({ record, direct }) => ({ ...record, hasCachedArchiveCiphertext: direct }))
+        .filter(record => !managed.has(record.id) && (!after || record.id > after));
+      const page = candidates.slice(0, 2);
+      return route.fulfill({ json: { candidates: page, nextCursor: candidates.length > 2 ? page.at(-1)!.id : null } });
+    });
+    await target.route("**/api/media/**/thumbnail", route => route.fulfill({ contentType: "image/png", body: photo }));
+    await target.route("**/api/arweave/archive/enable-sign-in-recovery", route => {
+      const input = route.request().postDataJSON();
+      enrollmentRequests.push(input);
+      const item = files.find(({ record }) => record.id === input.jobId)!;
+      expect(input).toEqual({
+        jobId: item.record.id, payloadHash: item.record.payloadHash, fileKey: item.fileKey.toString("base64url"),
+      });
+      if (item.record.id === files[3].record.id) return route.fulfill({ status: 503, json: { error: "Unavailable." } });
+      managed.add(item.record.id);
+      return route.fulfill({ json: { success: true, hasManagedRecovery: true } });
+    });
+    await target.route("**/api/arweave/archive/cached-ciphertext/*", route => {
+      const item = files.find(({ record }) => route.request().url().endsWith(record.id))!;
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ contentType: "application/octet-stream", body: item.encrypted });
+    });
+    await target.route("**/api/arweave/archive/recovery-key", route => {
+      const { jobId } = route.request().postDataJSON();
+      recoveryRequests.push(jobId);
+      expect(managed.has(jobId)).toBe(true);
+      return route.fulfill({ json: { key: files.find(({ record }) => record.id === jobId)!.fileKey.toString("base64url") } });
+    });
+    await target.route(/\/api\/arweave\/archive\/(presign|complete|retry)(\?|$)|^https:\/\/(arweave|ardrive)\.net\//, route => {
+      arweaveWrites.push(route.request().url());
+      return route.abort();
+    });
+  }
+
+  await mockArchives(page);
+  await page.goto("/family-recovery");
+  await page.getByRole("button", { name: "Enable sign-in recovery for older files", exact: true }).click();
+  const batch = page.getByRole("region", { name: "Older archive recovery", exact: true });
+  await batch.getByLabel("Vault passphrase", { exact: true }).fill(passphrase);
+  expect(enrollmentRequests).toHaveLength(0);
+  await batch.getByRole("button", { name: "Enable recovery for these files", exact: true }).click();
+  await expect(batch.getByText(/3 enabled/)).toBeVisible();
+  await expect(batch.getByText(/2 passphrase did not match/)).toBeVisible();
+  await expect(batch.getByText(/1 could not be verified/)).toBeVisible();
+  expect(enrollmentRequests).toHaveLength(4);
+  expect(managed.has(files[2].record.id)).toBe(false);
+  expect(managed.has(files[3].record.id)).toBe(false);
+  expect(managed.has(files[6].record.id)).toBe(false);
+  expect(candidatePages.slice(0, 2)).toEqual([null, files[1].record.id]);
+  expect(arweaveWrites).toHaveLength(0);
+
+  const fresh = await browser.newContext({ baseURL });
+  try {
+    const freshPage = await fresh.newPage();
+    await mockArchives(freshPage);
+    await freshPage.goto("/family-recovery");
+    const offline = freshPage.getByRole("link", { name: "Open offline viewer" });
+    await expect(offline).toHaveAttribute("href", "/aeterna-recovery.html");
+    const recovered = [files[0], files[1], files[5]];
+    for (const { record } of recovered) {
+      const card = freshPage.locator("article").filter({ has: freshPage.getByRole("heading", { name: record.name, exact: true }) });
+      await expect(card.getByAltText(`Thumbnail for ${record.name}`)).toHaveAttribute("src", `/api/media/${record.privateMediaId}/thumbnail`);
+      await expect(card.locator("time")).toHaveAttribute("datetime", createdAt);
+      await card.getByRole("button", { name: "Open Arweave copy", exact: true }).click();
+      await expect(card.locator("input[type=password]")).toHaveCount(0);
+      await card.getByRole("button", { name: "Open archive", exact: true }).click();
+      if (record.contentType.startsWith("video/")) {
+        await card.getByRole("button", { name: `Play ${record.name}`, exact: true }).click();
+        await expect.poll(() => card.locator("video").evaluate((player: HTMLVideoElement) => player.currentTime)).toBeGreaterThan(0);
+      } else {
+        await expect.poll(() => card.getByAltText(record.name, { exact: true }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+      }
+      await card.getByRole("button", { name: "Close archive", exact: true }).click();
+    }
+    expect(recoveryRequests).toEqual(recovered.map(({ record }) => record.id));
+    expect(arweaveWrites).toHaveLength(0);
+  } finally {
+    await fresh.close();
+  }
+});

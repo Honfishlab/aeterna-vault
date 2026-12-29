@@ -2,23 +2,32 @@ import { timingSafeEqual } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { authenticatesArchiveCiphertext } from './archiveCiphertextValidation';
 import { authenticatedUser } from './auth';
-import { query } from './db';
+import { query, withTransaction } from './db';
+import { bulkLegacyCandidateCriteria, legacyCiphertextCriteria, legacyDirectCriteria, legacyEnvelopeCriteria,
+  legacyManagedRecoveryCriteria, supportedLegacyMediaCriteria } from './legacyArchiveCriteria';
 import { managedRecoveryAvailable, openProtectedArchiveKey, protectArchiveKey, type ProtectedFileKey } from './managedArchiveRecovery';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
-import { isVaultOrigin, securityJson } from './vaultSecurityHttp';
+import { isVaultOrigin, securityJson, vaultOrigin } from './vaultSecurityHttp';
 
 const JOB_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_REQUEST_BYTES = 512;
+const CANDIDATE_PAGE_SIZE = 50;
 
-// Shared by the owner library, private ciphertext read and enrollment update.
-export const cachedLegacyArchiveCriteria = `a.status='confirmed'
-  AND a.transaction_id ~ '^[A-Za-z0-9_-]{43}$' AND a.payload_sha256 ~ '^[a-f0-9]{64}$'
-  AND a.encryption_algorithm='AES-256-GCM' AND a.encryption_metadata->>'keyManagement'='envelope-v1'
-  AND a.encryption_metadata->>'schema'='2' AND a.encryption_metadata->>'iv' ~ '^[A-Za-z0-9+/]{16}$'
-  AND a.encrypted_size_bytes BETWEEN 17 AND 104857600
-  AND a.r2_object_key='archives/' || a.user_id || '/' || a.id || '.bin'`;
+export const cachedLegacyArchiveCriteria = `${legacyCiphertextCriteria('a')} AND ${legacyEnvelopeCriteria('a')}`;
+export const cachedEnrolledLegacyArchiveCriteria = `${legacyCiphertextCriteria('a')}
+  AND ${supportedLegacyMediaCriteria} AND ${legacyManagedRecoveryCriteria}`;
+
+function isBulkLegacyOwner(seed: string, owner: string) {
+  return `EXISTS (SELECT 1 FROM arweave_storage_jobs seed JOIN users u ON u.id=seed.user_id
+    WHERE seed.id=${seed} AND seed.user_id=${owner} AND u.status='active' AND u.role='Vault Owner'
+      AND seed.legacy_managed_recovery_key IS NOT NULL
+      AND ${legacyCiphertextCriteria('seed')} AND ${legacyEnvelopeCriteria('seed')})`;
+}
+
+const legacyEnrollmentCriteria = (seed: string) => `((${seed}::text IS NULL AND ${legacyEnvelopeCriteria('a')})
+  OR (${bulkLegacyCandidateCriteria} AND ${isBulkLegacyOwner(seed, 'a.user_id')}))`;
 
 export function cachedLegacyArchiveJobId() {
   const id = process.env.AETERNA_ARCHIVE_CIPHERTEXT_CACHE_JOB_ID?.trim();
@@ -30,12 +39,18 @@ export function legacyArchiveEnrollmentJobId() {
   return id && id === process.env.AETERNA_LEGACY_RECOVERY_JOB_ID?.trim() && managedRecoveryAvailable() ? id : null;
 }
 
+function bulkLegacyRecoverySeedId() {
+  const id = process.env.AETERNA_LEGACY_RECOVERY_OWNER_SEED_JOB_ID?.trim();
+  return id && JOB_ID.test(id) && r2Configured() && managedRecoveryAvailable() ? id : null;
+}
+
 type Archive = {
   id: string;
   transaction_id: string;
   payload_sha256: string;
   encrypted_size_bytes: string;
   iv: string;
+  encryption_metadata: unknown;
   r2_object_key: string;
   legacy_managed_recovery_key: ProtectedFileKey | null;
 };
@@ -44,11 +59,50 @@ function notFound() {
   return securityJson({ error: 'This archive is unavailable.' }, 404);
 }
 
-async function findArchive(jobId: string, userId: string) {
-  const [archive] = await query<Archive>(`SELECT a.id,a.transaction_id,a.payload_sha256,a.encrypted_size_bytes,
-    a.encryption_metadata->>'iv' AS iv,a.r2_object_key,a.legacy_managed_recovery_key
-    FROM arweave_storage_jobs a WHERE a.id=$1 AND a.user_id=$2 AND ${cachedLegacyArchiveCriteria}`, [jobId, userId]);
+async function findArchive(q: typeof query, jobId: string, userId: string, bulkSeed: string | null) {
+  const [archive] = await q<Archive>(`SELECT a.id,a.transaction_id,a.payload_sha256,a.encrypted_size_bytes,
+    a.encryption_metadata->>'iv' AS iv,a.encryption_metadata,a.r2_object_key,a.legacy_managed_recovery_key
+    FROM arweave_storage_jobs a WHERE a.id=$1 AND a.user_id=$2 AND ${legacyCiphertextCriteria('a')}
+      AND ${legacyEnrollmentCriteria('$3')}`,
+  [jobId, userId, bulkSeed]);
   return archive;
+}
+
+async function hasBulkLegacyRecoveryAccess(seed: string, userId: string) {
+  const [owner] = await query<{ allowed: boolean }>(`SELECT ${isBulkLegacyOwner('$1', '$2')} AS allowed`, [seed, userId]);
+  return owner?.allowed === true;
+}
+
+export async function listLegacyRecoveryCandidates(request: Request) {
+  const seed = bulkLegacyRecoverySeedId();
+  if (!seed || !sameOriginArchiveRead(request)) return notFound();
+  try {
+    const user = await authenticatedUser(request);
+    if (!user || user.role !== 'Vault Owner' || !await hasBulkLegacyRecoveryAccess(seed, user.id)) return notFound();
+    const cursor = new URL(request.url).searchParams.get('after');
+    if (cursor !== null && !JOB_ID.test(cursor)) return securityJson({ error: 'The archive cursor is invalid.' }, 400);
+    const candidates = await query<{ id: string }>(`SELECT a.id,a.original_name AS name,a.payload_sha256 AS "payloadHash",
+      a.encryption_metadata AS "encryptionMetadata",a.transaction_id AS "transactionId",a.encrypted_size_bytes AS "sizeBytes",
+      a.original_content_type AS "contentType",(${legacyDirectCriteria('a')}) AS "hasCachedArchiveCiphertext"
+      FROM arweave_storage_jobs a
+      WHERE a.user_id=$1 AND ($2::text IS NULL OR a.id>$2) AND a.id ~ '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+        AND a.legacy_managed_recovery_key IS NULL AND ${legacyCiphertextCriteria('a')} AND ${bulkLegacyCandidateCriteria}
+        AND ${isBulkLegacyOwner('$4', 'a.user_id')}
+      ORDER BY a.id LIMIT $3`, [user.id, cursor, CANDIDATE_PAGE_SIZE + 1, seed]);
+    const hasMore = candidates.length > CANDIDATE_PAGE_SIZE;
+    const page = candidates.slice(0, CANDIDATE_PAGE_SIZE);
+    const response = securityJson({ candidates: page, nextCursor: hasMore ? page.at(-1)!.id : null });
+    response.headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+    return response;
+  } catch {
+    return securityJson({ error: 'Older archives could not be checked. Try again shortly.' }, 503);
+  }
+}
+
+function sameOriginArchiveRead(request: Request) {
+  // Same-origin browser GETs send Fetch Metadata without an Origin header.
+  return isVaultOrigin(request) || Boolean(vaultOrigin(request) && !request.headers.has('origin') &&
+    request.headers.get('sec-fetch-site') === 'same-origin');
 }
 
 async function openCachedCiphertext(archive: Pick<Archive, 'r2_object_key' | 'encrypted_size_bytes'>, signal: AbortSignal) {
@@ -63,12 +117,18 @@ async function openCachedCiphertext(archive: Pick<Archive, 'r2_object_key' | 'en
 }
 
 export async function readLegacyArchiveCiphertext(request: Request, jobId: string) {
-  if (jobId !== cachedLegacyArchiveJobId()) return notFound();
+  if (!JOB_ID.test(jobId) || !r2Configured()) return notFound();
   try {
     const user = await authenticatedUser(request);
     if (!user) return securityJson({ error: 'Sign in to open this archive.' }, 401);
+    const bulkSeed = sameOriginArchiveRead(request) ? bulkLegacyRecoverySeedId() : null;
     const [archive] = await query<Pick<Archive, 'r2_object_key' | 'encrypted_size_bytes'>>(`SELECT a.r2_object_key,a.encrypted_size_bytes
-      FROM arweave_storage_jobs a WHERE a.id=$1 AND a.user_id=$2 AND ${cachedLegacyArchiveCriteria}`, [jobId, user.id]);
+      FROM arweave_storage_jobs a WHERE a.id=$1 AND a.user_id=$2
+        AND ((a.id=$3 AND ${cachedLegacyArchiveCriteria}) OR ($4::boolean AND
+          ((${cachedEnrolledLegacyArchiveCriteria}) OR (${legacyCiphertextCriteria('a')}
+            AND ${supportedLegacyMediaCriteria} AND ${legacyDirectCriteria('a')}
+            AND ${isBulkLegacyOwner('$5', 'a.user_id')}))))`,
+    [jobId, user.id, cachedLegacyArchiveJobId(), user.role === 'Vault Owner', bulkSeed]);
     if (!archive) return notFound();
 
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(180_000)]);
@@ -93,11 +153,16 @@ async function enrollmentInput(request: Request) {
   if (!request.headers.get('content-type')?.match(/^application\/json(?:\s*;|$)/i)
     || Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES || !request.body) return null;
   const reader = request.body.getReader();
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+  const cancelRead = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancelRead, { once: true });
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
     for (;;) {
+      signal.throwIfAborted();
       const { value, done } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > MAX_REQUEST_BYTES) {
@@ -117,6 +182,7 @@ async function enrollmentInput(request: Request) {
   } catch {
     return null;
   } finally {
+    signal.removeEventListener('abort', cancelRead);
     for (const chunk of chunks) chunk.fill(0);
     reader.releaseLock();
   }
@@ -134,7 +200,8 @@ function matchesExistingEnvelope(archive: Archive, userId: string, candidate: Bu
 export async function enableLegacySignInRecovery(request: Request) {
   if (!isVaultOrigin(request)) return securityJson({ error: 'Use the Aeterna Vault website to continue.' }, 403);
   const gatedId = legacyArchiveEnrollmentJobId();
-  if (!gatedId) return notFound();
+  const seed = bulkLegacyRecoverySeedId();
+  if (!gatedId && !seed) return notFound();
 
   try {
     const user = await authenticatedUser(request);
@@ -142,9 +209,8 @@ export async function enableLegacySignInRecovery(request: Request) {
     if (user.role !== 'Vault Owner') return notFound();
     const input = await enrollmentInput(request);
     if (!input) return securityJson({ error: 'The archive recovery request is invalid.' }, 400);
-    if (input.jobId !== gatedId) return notFound();
-    const archive = await findArchive(gatedId, user.id);
-    if (!archive || archive.payload_sha256 !== input.payloadHash) return notFound();
+    const bulkSeed = input.jobId === gatedId ? null : seed;
+    if (input.jobId !== gatedId && (!bulkSeed || !await hasBulkLegacyRecoveryAccess(bulkSeed, user.id))) return notFound();
     const candidate = Buffer.from(input.fileKey, 'base64url');
     try {
       if (candidate.length !== 32 || candidate.toString('base64url') !== input.fileKey) {
@@ -152,37 +218,47 @@ export async function enableLegacySignInRecovery(request: Request) {
       }
       const success = () => securityJson({ success: true, hasManagedRecovery: true });
       const invalidKey = () => securityJson({ error: 'This key could not open the verified archive.' }, 422);
-      if (archive.legacy_managed_recovery_key) return matchesExistingEnvelope(archive, user.id, candidate) ? success() : invalidKey();
+      return await withTransaction(async q => {
+        request.signal.throwIfAborted();
+        // Hold at most one ciphertext verification stream per owner across instances.
+        const [lock] = await q<{ locked: boolean }>('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS locked',
+          ['aeterna:legacy-recovery:' + user.id]);
+        if (!lock?.locked) return securityJson({ error: 'An archive check is already running. Try again shortly.' }, 429);
+        const archive = await findArchive(q, input.jobId, user.id, bulkSeed);
+        if (!archive || archive.payload_sha256 !== input.payloadHash) return notFound();
+        if (archive.legacy_managed_recovery_key) return matchesExistingEnvelope(archive, user.id, candidate) ? success() : invalidKey();
 
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(90_000)]);
-      const body = await openCachedCiphertext(archive, signal);
-      try {
-        if (!await authenticatesArchiveCiphertext(body, candidate, { length: Number(archive.encrypted_size_bytes),
-          hash: archive.payload_sha256, iv: Buffer.from(archive.iv, 'base64') }, signal)) return invalidKey();
-      } finally { body.destroy(); }
-      signal.throwIfAborted();
-      const protectedKey = protectArchiveKey(input.fileKey, { userId: user.id, jobId: archive.id, payloadHash: archive.payload_sha256 });
-      if (!protectedKey) return invalidKey();
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(90_000)]);
+        const body = await openCachedCiphertext(archive, signal);
+        try {
+          if (!await authenticatesArchiveCiphertext(body, candidate, { length: Number(archive.encrypted_size_bytes),
+            hash: archive.payload_sha256, iv: Buffer.from(archive.iv, 'base64') }, signal)) return invalidKey();
+        } finally { body.destroy(); }
+        signal.throwIfAborted();
+        const protectedKey = protectArchiveKey(input.fileKey, { userId: user.id, jobId: archive.id, payloadHash: archive.payload_sha256 });
+        if (!protectedKey) return invalidKey();
 
-      const [saved] = await query(`WITH enrolled AS (
-        UPDATE arweave_storage_jobs a SET legacy_managed_recovery_key=$8::jsonb
-        WHERE a.id=$1 AND a.user_id=$2 AND a.transaction_id=$3 AND a.payload_sha256=$4
-          AND a.encryption_metadata->>'iv'=$5 AND a.encrypted_size_bytes=$6 AND a.r2_object_key=$7
-          AND a.legacy_managed_recovery_key IS NULL AND ${cachedLegacyArchiveCriteria}
-          AND EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id AND u.status='active' AND u.role='Vault Owner')
-        RETURNING a.id,a.user_id
-      ), recorded AS (
-        INSERT INTO audit_events(user_id,event_type,entity_type,entity_id)
-        SELECT user_id,'archive.legacy_sign_in_recovery_enabled','archive',id FROM enrolled
-        RETURNING entity_id
-      ) SELECT entity_id FROM recorded`, [archive.id, user.id, archive.transaction_id, archive.payload_sha256, archive.iv,
-        archive.encrypted_size_bytes, archive.r2_object_key, JSON.stringify(protectedKey)]);
-      if (saved) return success();
+        const [saved] = await q(`WITH enrolled AS (
+          UPDATE arweave_storage_jobs a SET legacy_managed_recovery_key=$8::jsonb
+          WHERE a.id=$1 AND a.user_id=$2 AND a.transaction_id=$3 AND a.payload_sha256=$4
+            AND a.encryption_metadata=$5::jsonb AND a.encrypted_size_bytes=$6 AND a.r2_object_key=$7
+            AND a.legacy_managed_recovery_key IS NULL AND ${legacyCiphertextCriteria('a')}
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id AND u.status='active' AND u.role='Vault Owner')
+            AND ${legacyEnrollmentCriteria('$9')}
+          RETURNING a.id,a.user_id
+        ), recorded AS (
+          INSERT INTO audit_events(user_id,event_type,entity_type,entity_id)
+          SELECT user_id,'archive.legacy_sign_in_recovery_enabled','archive',id FROM enrolled
+          RETURNING entity_id
+        ) SELECT entity_id FROM recorded`, [archive.id, user.id, archive.transaction_id, archive.payload_sha256,
+          JSON.stringify(archive.encryption_metadata), archive.encrypted_size_bytes, archive.r2_object_key, JSON.stringify(protectedKey), bulkSeed]);
+        if (saved) return success();
 
-      const current = await findArchive(gatedId, user.id);
-      if (current?.transaction_id === archive.transaction_id && current.payload_sha256 === archive.payload_sha256
-        && current.iv === archive.iv && matchesExistingEnvelope(current, user.id, candidate)) return success();
-      return securityJson({ error: 'The archive changed. Reopen it before enabling sign-in recovery.' }, 409);
+        const current = await findArchive(q, input.jobId, user.id, bulkSeed);
+        if (current?.transaction_id === archive.transaction_id && current.payload_sha256 === archive.payload_sha256
+          && current.iv === archive.iv && matchesExistingEnvelope(current, user.id, candidate)) return success();
+        return securityJson({ error: 'The archive changed. Reopen it before enabling sign-in recovery.' }, 409);
+      });
     } finally {
       candidate.fill(0);
     }

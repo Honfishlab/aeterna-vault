@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { authenticatedUser } from './auth';
 import { execute, query } from './db';
+import { legacyManagedRecoveryCriteria } from './legacyArchiveCriteria';
 import { isVaultOrigin, securityJson } from './vaultSecurityHttp';
 
 const mode = 'managed-v1';
@@ -58,13 +59,12 @@ export async function recoverManagedArchive(request: Request, jobId: unknown) {
   const user = await authenticatedUser(request);
   if (!user) return securityJson({ error: 'Sign in to open this archive.' }, 401);
   if (typeof jobId !== 'string' || jobId.length > 128) return securityJson({ error: 'Archive not found.' }, 404);
-  const [archive] = await query<{ recovery_key: ProtectedFileKey; payload_sha256: string }>(`SELECT payload_sha256,
-    CASE WHEN encryption_metadata->>'keyManagement'='managed-v1' THEN managed_recovery_key
-      ELSE legacy_managed_recovery_key END AS recovery_key
-    FROM arweave_storage_jobs WHERE id=$1 AND user_id=$2 AND status='confirmed' AND transaction_id IS NOT NULL
-      AND ((managed_recovery_key IS NOT NULL AND encryption_metadata->>'keyManagement'='managed-v1')
-        OR (legacy_managed_recovery_key IS NOT NULL AND encryption_metadata->>'keyManagement'='envelope-v1'
-          AND encryption_metadata->>'schema'='2'))`, [jobId, user.id]);
+  const [archive] = await query<{ recovery_key: ProtectedFileKey; payload_sha256: string }>(`SELECT a.payload_sha256,
+    CASE WHEN a.encryption_metadata->>'keyManagement'='managed-v1' THEN a.managed_recovery_key
+      ELSE a.legacy_managed_recovery_key END AS recovery_key
+    FROM arweave_storage_jobs a WHERE a.id=$1 AND a.user_id=$2 AND a.status='confirmed' AND a.transaction_id IS NOT NULL
+      AND ((a.managed_recovery_key IS NOT NULL AND a.encryption_metadata->>'keyManagement'='managed-v1')
+        OR ($3::boolean AND (${legacyManagedRecoveryCriteria})))`, [jobId, user.id, user.role === 'Vault Owner']);
   if (!archive) return securityJson({ error: 'Managed recovery is unavailable for this archive.' }, 404);
   try {
     const key = openProtectedArchiveKey(archive.recovery_key, { userId: user.id, jobId, payloadHash: archive.payload_sha256 });

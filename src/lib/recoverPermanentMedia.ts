@@ -126,9 +126,9 @@ export class ArchivePassphraseError extends Error {
   constructor() { super('Enter the original passphrase for this archive.'); }
 }
 
-export async function openPermanentMedia(
-  record: PermanentRecoveryMedia, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void,
-  options: { useOriginalPassphrase?: boolean; onAuthenticatedFileKey?: (fileKey: Uint8Array) => void } = {},
+export async function downloadVerifiedArchiveCiphertext(
+  record: Pick<PermanentRecoveryMedia, 'id' | 'transactionId' | 'payloadHash' | 'sizeBytes' | 'hasCachedArchiveCiphertext'>,
+  signal: AbortSignal, onProgress: (percent: number) => void = () => {},
 ) {
   const size = Number(record.sizeBytes);
   if (!/^[A-Za-z0-9_-]{43}$/.test(record.transactionId) || !/^[a-f\d]{64}$/i.test(record.payloadHash) ||
@@ -169,6 +169,14 @@ export async function openPermanentMedia(
   }
   if (!cipher) throw new Error('This file could not be verified from Arweave. Try again in a moment.');
   signal.throwIfAborted();
+  return cipher;
+}
+
+export async function openPermanentMedia(
+  record: PermanentRecoveryMedia, passphrase: string, signal: AbortSignal, onProgress: (percent: number) => void,
+  options: { useOriginalPassphrase?: boolean; onAuthenticatedFileKey?: (fileKey: Uint8Array) => void } = {},
+) {
+  const cipher = await downloadVerifiedArchiveCiphertext(record, signal, onProgress);
   if (record.encryptionMetadata?.keyManagement === 'managed-v1' ||
       (record.hasManagedRecovery === true && !options.useOriginalPassphrase)) {
     const plain = await decryptManagedArchiveCipher(cipher, record.id, record.encryptionMetadata.iv, signal);
