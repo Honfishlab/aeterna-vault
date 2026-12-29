@@ -16,7 +16,9 @@ import { rateLimit } from "../../../server/security";
 import { listPasskeys, passkeyPost } from "../../../server/passkeys";
 import { recoveryContact, recoveryPost } from "../../../server/vaultRecovery";
 import { managedRecoveryAvailable, protectArchiveKey, recoverManagedArchive } from "../../../server/managedArchiveRecovery";
-import { cachedLegacyArchiveCriteria, cachedLegacyArchiveJobId, enableLegacySignInRecovery, legacyArchiveEnrollmentJobId, readLegacyArchiveCiphertext } from "../../../server/legacyArchiveRecovery";
+import { legacyManagedRecoveryCriteria } from "../../../server/legacyArchiveCriteria";
+import { cachedEnrolledLegacyArchiveCriteria, cachedLegacyArchiveCriteria, cachedLegacyArchiveJobId, enableLegacySignInRecovery,
+  legacyArchiveEnrollmentJobId, listLegacyRecoveryCandidates, readLegacyArchiveCiphertext } from "../../../server/legacyArchiveRecovery";
 import { isVaultOrigin } from "../../../server/vaultSecurityHttp";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -131,6 +133,7 @@ export async function GET(request: Request) {
   const route = routeName(request);
   const cachedArchivePath = 'arweave/archive/cached-ciphertext/';
   if (route.startsWith(cachedArchivePath)) return readLegacyArchiveCiphertext(request, route.slice(cachedArchivePath.length));
+  if (route === 'arweave/archive/legacy-recovery-candidates') return listLegacyRecoveryCandidates(request);
   if (route === 'auth/passkeys') return listPasskeys(request);
   if (route === 'auth/recovery/contact') return recoveryContact(request);
   if (route === 'arweave/archive/recovery-options') {
@@ -153,21 +156,22 @@ export async function GET(request: Request) {
 
   if (route === "arweave/archive/jobs") {
     const user=await authenticatedUser(request); if(!user)return json({error:"Authentication required."},401);
-    const cachedArchive = `COALESCE(a.id=$2 AND (${cachedLegacyArchiveCriteria}),false)`;
+    const cachedArchive = `COALESCE((a.id=$2 AND (${cachedLegacyArchiveCriteria}))
+      OR ($4::boolean AND (${cachedEnrolledLegacyArchiveCriteria})),false)`;
     const jobs=await query(`SELECT a.id,a.media_object_id AS "mediaId",a.original_name AS "name",a.album_name AS "albumName",
       a.encrypted_size_bytes AS "sizeBytes",a.payload_sha256 AS "payloadHash",a.encryption_metadata AS "encryptionMetadata",
       a.original_content_type AS "contentType",a.status,a.transaction_id AS "transactionId",a.reward_winston AS "rewardWinston",
       a.block_height AS "blockHeight",a.confirmations,a.error_message AS error,a.created_at AS "createdAt",a.confirmed_at AS "confirmedAt",
       m.id AS "privateMediaId",m.thumbnail_object_key IS NOT NULL AS "hasPrivateThumbnail",
       ${cachedArchive} AS "hasCachedArchiveCiphertext",
-      (${cachedArchive} AND COALESCE(a.id=$3,false) AND a.legacy_managed_recovery_key IS NULL) AS "canEnableManagedRecovery",
-      (a.legacy_managed_recovery_key IS NOT NULL AND a.status='confirmed' AND a.transaction_id IS NOT NULL
-        AND a.encryption_metadata->>'keyManagement'='envelope-v1' AND a.encryption_metadata->>'schema'='2') AS "hasManagedRecovery"
+      (COALESCE(a.id=$3 AND (${cachedLegacyArchiveCriteria}),false) AND a.legacy_managed_recovery_key IS NULL) AS "canEnableManagedRecovery",
+      COALESCE($5::boolean AND (${legacyManagedRecoveryCriteria}),false) AS "hasManagedRecovery"
       FROM arweave_storage_jobs a LEFT JOIN media_objects m
       ON m.id=a.media_object_id AND m.user_id=a.user_id AND m.status='ready' AND m.deleted_at IS NULL
       AND split_part(m.content_type,'/',1)=split_part(a.original_content_type,'/',1)
       WHERE a.user_id=$1 ORDER BY a.created_at DESC LIMIT 500`, [user.id, cachedLegacyArchiveJobId(),
-      user.role === 'Vault Owner' ? legacyArchiveEnrollmentJobId() : null]);
+      user.role === 'Vault Owner' ? legacyArchiveEnrollmentJobId() : null,
+      user.role === 'Vault Owner' && r2Configured(), user.role === 'Vault Owner']);
     return json({configured:arweaveArchiveConfigured(),jobs});
   }
   if (route === "arweave/albums") {

@@ -5,6 +5,7 @@ import { ArrowLeft, Archive, Download, Film, Image, Lock, Play } from 'lucide-re
 import { clearArchiveMasterPassphrase, getArchiveMasterPassphrase, setArchiveMasterPassphrase } from '../lib/archiveMasterSession';
 import { enableArchiveSignInRecovery } from '../lib/permanentArchive';
 import { ArchivePassphraseError, captureVideoThumbnail, openPermanentMedia, type PermanentRecoveryMedia } from '../lib/recoverPermanentMedia';
+import LegacyArchiveBatchRecovery from './LegacyArchiveBatchRecovery';
 
 const archiveDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const recoveryKeyLink = '/recover#archive';
@@ -200,7 +201,9 @@ export default function FamilyRecoveryView() {
 
   function markManagedRecovery(id: string) {
     setLibrary(current => typeof current === 'object'
-      ? { media: current.media.map(item => item.id === id ? { ...item, hasManagedRecovery: true, canEnableManagedRecovery: false } : item) }
+      ? { media: current.media.map(item => item.id === id
+          ? { ...item, hasManagedRecovery: true, hasCachedArchiveCiphertext: true, canEnableManagedRecovery: false }
+          : item) }
       : current);
   }
 
@@ -247,6 +250,7 @@ export default function FamilyRecoveryView() {
       {library === 'loading' && <p role="status">Checking your vault for photos and videos…</p>}
       {library === 'sign-in' && <p><a href="/" className="text-[#f5d77f] underline">Sign in to Aeterna</a> to see your archived photos and videos.</p>}
       {library === 'error' && <p role="alert">Your archives could not be loaded. Reload this page to try again.</p>}
+      {typeof library === 'object' && <LegacyArchiveBatchRecovery vaultUnlocked={vaultUnlocked} onManaged={markManagedRecovery} />}
       {typeof library === 'object' && (library.media.length === 0 ? <p>No confirmed photos or videos are available in your vault.</p> :
         <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {library.media.map(record => {
