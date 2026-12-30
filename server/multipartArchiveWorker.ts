@@ -16,11 +16,13 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const WINSTON = /^[1-9][0-9]{0,30}$/;
 const STAGING = 'https://aeterna-archivist-staging.onrender.com';
 const TEST_ACK_LOST = 'ARWEAVE_MULTIPART_STAGING_ACK_LOST';
+const PRODUCTION_DRILL_ACK_LOST = 'ARWEAVE_MULTIPART_PRODUCTION_ACK_LOST';
 const BODY_TAG = ARCHIVE_AUTH_TAG_BYTES;
 const ENCRYPTION_CHUNK = 1024 * 1024;
 
 class ArchiveHeld extends Error {}
 class LeaseLost extends Error {}
+class ProductionRetryDrill extends Error {}
 
 type Parent = {
   job_id: string; batch_id: string; user_id: string; saved_item_id: string; media_id: string;
@@ -78,9 +80,9 @@ async function approvalScope(q: typeof query, parent: Parent, component?: Compon
   const [owner] = await q(`SELECT id FROM users WHERE id=$1 AND status='active'
     AND (NOT $2::boolean OR role='Vault Owner') FOR UPDATE`, [parent.user_id, scope?.kind === 'production']);
   if (!owner) throw new ArchiveHeld('ARWEAVE_MULTIPART_OWNER_UNAVAILABLE');
-  const [record] = await q<Original & { total: string; reserved: string; parent_state: string; lease_id: string | null }>(`
+  const [record] = await q<Original & { collection_id: string; total: string; reserved: string; parent_state: string; lease_id: string | null }>(`
     SELECT m.object_key AS key,s.path,s.mime_type AS mime,b.total_winston::text AS total,
-      p.state AS parent_state,p.lease_id,
+      b.collection_id,p.state AS parent_state,p.lease_id,
       (SELECT sum(i.fee_winston)::text FROM archivist_collection_archive_items i WHERE i.batch_id=b.id) AS reserved
     FROM archivist_collection_archive_approvals b
     JOIN archivist_collection_archive_items p ON p.batch_id=b.id AND p.user_id=b.user_id
@@ -514,6 +516,12 @@ async function submitComponent(parent: Parent, initial: Component) {
         scope?.kind === 'staging' ? scope.parentId : null, process.env.APP_BASE_URL, process.env.ARWEAVE_MULTIPART_TEST_LOST_ACK)) {
         throw new Error(TEST_ACK_LOST);
       }
+      if (!accepted && scope?.kind === 'production' && scope.ownerId === parent.user_id && component.kind === 'part'
+        && component.part_index === 0 && component.attempts === 1
+        && process.env.ARWEAVE_MULTIPART_PRODUCTION_RETRY_DRILL?.trim() === `${planned.record.collection_id}:${parent.source_sha256}`) {
+        // Leave the signed checkpoint intact and exercise the same retry used for a lost gateway response.
+        throw new ProductionRetryDrill(PRODUCTION_DRILL_ACK_LOST);
+      }
     } finally { data.fill(0); }
   }
 
@@ -556,11 +564,12 @@ export async function processNextMultipartArchive(expectedParent?: string) {
       return { handled: true };
     }
     const hold = terminal(error) || component.attempts >= 4;
+    const productionDrill = error instanceof ProductionRetryDrill;
     await withTransaction(async q => {
       const [affected] = await q(`UPDATE archivist_multipart_parts SET state=CASE WHEN $1 THEN 'held' ELSE state END,
         error_message=$2,worker_lease_id=NULL,next_attempt_at=now()+($3*interval '1 second')
         WHERE id=$4 AND worker_lease_id=$5 RETURNING id`,
-      [hold, code, code === TEST_ACK_LOST ? 2 : 30, component.id, component.worker_lease_id]);
+      [hold, code, code === TEST_ACK_LOST || productionDrill ? 2 : 30, component.id, component.worker_lease_id]);
       if (!affected) return;
       if (hold) {
         await q(`UPDATE archivist_collection_archive_items SET state='held',updated_at=now()
@@ -569,6 +578,12 @@ export async function processNextMultipartArchive(expectedParent?: string) {
       if (code === TEST_ACK_LOST) {
         await q(`INSERT INTO audit_events(user_id,event_type,entity_type,entity_id)
           VALUES($1,'archive.multipart_staging_ack_lost','archive_component',$2)`, [parent.user_id, component.id]);
+      }
+      if (productionDrill) {
+        await q(`INSERT INTO audit_events(user_id,event_type,entity_type,entity_id,metadata)
+          SELECT $1,'archive.multipart_production_ack_lost','archive_component',id,
+            jsonb_build_object('transactionId',signed_transaction->>'id')
+          FROM archivist_multipart_parts WHERE id=$2 AND signed_transaction IS NOT NULL`, [parent.user_id, component.id]);
       }
     });
   }

@@ -12,6 +12,8 @@ const database = new URL(process.env.AETERNA_MULTIPART_TEST_DB ?? '');
 assert.ok(['localhost', '127.0.0.1'].includes(database.hostname) && database.pathname === '/multipart_worker',
   'Use a migrated local multipart_worker database only.');
 const production = process.argv.includes('--production');
+const productionDrill = process.argv.includes('--retry-drill');
+assert.ok(!productionDrill || production, 'Use --retry-drill with --production only.');
 const root = await realpath(fileURLToPath(new URL('../..', import.meta.url)));
 const scratch = await mkdtemp(join(root, '.multipart-worker-check-'));
 const output = join(scratch, 'mocked.mjs');
@@ -38,6 +40,7 @@ Object.assign(process.env, {
   ARWEAVE_MULTIPART_MAX_FEE_WINSTON: '10000', ARWEAVE_MULTIPART_WORKER_PARENT_ID: production ? '' : job,
   ARWEAVE_MULTIPART_APPROVER_USER_ID: production ? owner : '', ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL: '',
   ARWEAVE_MULTIPART_SUBMIT_ENABLED: 'true', ARWEAVE_MULTIPART_TEST_LOST_ACK: production ? 'false' : 'true',
+  ARWEAVE_MULTIPART_PRODUCTION_RETRY_DRILL: '',
   ARWEAVE_WORKER_JOB_ID: '',
   R2_ACCOUNT_ID: 'fixture', R2_BUCKET_NAME: 'fixture', R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture',
   AETERNA_ARCHIVE_RECOVERY_KEYS: JSON.stringify({ active: 'fixture', keys: { fixture: randomBytes(32).toString('base64url') } }),
@@ -73,7 +76,7 @@ globalThis.fixtureMultipartNetwork = {
     submitted.push(signed.id);
     if (accepted.has(signed.id)) assert.equal(sha(accepted.get(signed.id)), sha(bytes));
     else accepted.set(signed.id, Buffer.from(bytes));
-    if (production && submitted.length === 1) throw new Error('Synthetic transport disconnect');
+    if (production && !productionDrill && submitted.length === 1) throw new Error('Synthetic transport disconnect');
   },
 };
 const originalSend = S3Client.prototype.send;
@@ -110,6 +113,9 @@ async function run() {
   } }] });
   const worker = await import(pathToFileURL(output));
   const ids = { batch: randomUUID(), collection: randomUUID(), item: randomUUID(), media: randomUUID() };
+  if (production) {
+    process.env.ARWEAVE_MULTIPART_PRODUCTION_RETRY_DRILL = `${productionDrill ? ids.collection : randomUUID()}:${sha(original)}`;
+  }
   const layout = worker.multipartLayout(original.length);
   const quoted = String(layout.length * 100);
   await query(`INSERT INTO users(id,email,name,password_hash,role) VALUES($1,$2,'Local multipart fixture','unused','Vault Owner')`,
@@ -174,7 +180,8 @@ async function run() {
   await tickUpload();
   const [first] = await parts();
   assert.equal(first.attempts, 1);
-  assert.equal(first.error_message, production ? 'ARWEAVE_MULTIPART_TRANSPORT_FAILED' : 'ARWEAVE_MULTIPART_STAGING_ACK_LOST');
+  assert.equal(first.error_message, productionDrill ? 'ARWEAVE_MULTIPART_PRODUCTION_ACK_LOST'
+    : production ? 'ARWEAVE_MULTIPART_TRANSPORT_FAILED' : 'ARWEAVE_MULTIPART_STAGING_ACK_LOST');
   assert.equal(first.transaction_id, null);
   assert.equal(submitted[0], first.signed_transaction.id);
   assert.equal(accepted.size, 1);
@@ -210,6 +217,9 @@ async function run() {
   assert.equal(finished[0].r2_object_key, initiallyStaged[0].r2_object_key);
   const [audit] = await query(`SELECT count(*)::int AS count FROM audit_events WHERE user_id=$1 AND event_type='archive.multipart_staging_ack_lost'`, [owner]);
   assert.equal(audit.count, production ? 0 : 1);
+  const drillAudit = await query(`SELECT entity_id,metadata->>'transactionId' AS "checkpointId" FROM audit_events
+    WHERE user_id=$1 AND entity_type='archive_component' AND event_type='archive.multipart_production_ack_lost'`, [owner]);
+  assert.deepEqual(drillAudit, productionDrill ? [{ entity_id: finished[0].id, checkpointId: finished[0].transaction_id }] : []);
 
   function recover(component, fileKey) {
     const data = accepted.get(component.transaction_id);
