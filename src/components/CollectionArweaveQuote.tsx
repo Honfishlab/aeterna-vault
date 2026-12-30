@@ -7,7 +7,7 @@ const exclusions = [
   ['inProgress', 'Archive in progress'],
   ['needsReview', 'Receipt needs review'],
   ['duplicates', 'Duplicate files'],
-  ['tooLarge', 'Too large for direct upload'],
+  ['tooLarge', 'Above the available archive size limit'],
   ['unavailable', 'Unavailable in the vault'],
   ['overFeeCap', 'Above the per-file fee limit'],
 ] as const;
@@ -25,6 +25,7 @@ interface CollectionQuote {
   eligibleBytes: number;
   quoteId?: string;
   approvalAvailable?: boolean;
+  multipart?: { originals: number; parts: number; manifests: number; transactions: number };
 }
 
 const batchPhases = [
@@ -45,6 +46,7 @@ type ApprovalBatch = Record<BatchPhase, number> & {
   approvedAt: string;
   total: number;
   transactionIds?: string[];
+  multipart?: { originals: number; parts: number; manifests: number; confirmedParts: number; confirmedManifests: number; heldComponents: number };
 };
 
 const batchTitles: Record<BatchState,string> = {
@@ -83,6 +85,7 @@ function isQuote(value: unknown): value is CollectionQuote {
     && Number.isFinite(Date.parse(quote.estimatedAt ?? ''))
     && Number.isFinite(Date.parse(quote.expiresAt ?? ''))
     && isCount(quote.eligibleBytes)
+    && (!quote.multipart || [quote.multipart.originals,quote.multipart.parts,quote.multipart.manifests,quote.multipart.transactions].every(isCount))
     && !!quote.counts
     && (['eligible', ...exclusions.map(([key]) => key)] as const).every(key => isCount(quote.counts?.[key]));
 }
@@ -95,6 +98,8 @@ function isBatch(value: unknown): value is ApprovalBatch {
     && sameFee(batch.totalAr,batch.totalWinston)
     && Number.isFinite(Date.parse(batch.approvedAt ?? ''))
     && isCount(batch.total)
+    && (!batch.multipart || [batch.multipart.originals,batch.multipart.parts,batch.multipart.manifests,
+      batch.multipart.confirmedParts,batch.multipart.confirmedManifests,batch.multipart.heldComponents].every(isCount))
     && batchPhases.every(([key]) => isCount(batch[key]));
 }
 
@@ -138,6 +143,11 @@ function ApprovalProgress({ batch }: {batch: ApprovalBatch}) {
             </div>
           ))}
         </dl>
+        {batch.multipart && batch.multipart.originals > 0 && <p className="mt-3 text-sm text-[#D8CCE8]">
+          Multipart videos · {batch.multipart.confirmedParts.toLocaleString()} of {batch.multipart.parts.toLocaleString()} parts confirmed
+          {' · '}{batch.multipart.confirmedManifests.toLocaleString()} of {batch.multipart.manifests.toLocaleString()} manifests confirmed
+          {batch.multipart.heldComponents > 0 && ' · ' + batch.multipart.heldComponents.toLocaleString() + ' components held'}
+        </p>}
         {batch.held > 0 && <p className="mt-3 text-sm text-[#D8CCE8]">Held files need a receipt or fee review before they can be sent.</p>}
         {batch.failed > 0 && <p className="mt-2 text-sm text-[#D8CCE8]">Check the current archive status before starting another approval.</p>}
       </div>
@@ -347,6 +357,9 @@ export function CollectionArweaveQuote({ collectionApi }: { collectionApi: strin
               {quote.eligibleBytes > 0 ? ' · ' + formatIntakeBytes(quote.eligibleBytes) : ''}
             </p>
             {quote.counts.eligible === 0 && <p className="mt-2 text-sm text-[#D8CCE8]">No new files qualify for this estimate.</p>}
+            {quote.multipart && quote.multipart.originals > 0 && <p className="mt-2 text-sm text-[#D8CCE8]">
+              The total includes {quote.multipart.parts.toLocaleString()} encrypted video parts and {quote.multipart.manifests.toLocaleString()} recovery manifests.
+            </p>}
             <p className="mt-2 text-sm text-[#D8CCE8]">
               {expired
                 ? 'This estimate has expired. Refresh for current prices.'
@@ -387,6 +400,7 @@ export function CollectionArweaveQuote({ collectionApi }: { collectionApi: strin
           amount={tokenAmount(reviewed.totalAr) + ' AR'}
           files={reviewed.counts.eligible}
           bytes={reviewed.eligibleBytes}
+          multipart={reviewed.multipart}
           expiresAtLabel={clock.format(new Date(reviewed.expiresAt))}
           expired={expired}
           blocked={!statusKnown || statusFailed || active}

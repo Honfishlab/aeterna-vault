@@ -18,15 +18,18 @@ const compiled = await build({
   plugins:[{
     name:'approved-archive-simulation',
     setup(builder) {
-      builder.onResolve({filter:/^\.\/(?:db|arweaveStorage|collectionQuoteReceipts|r2|notifications)$/},args => ({
+      builder.onResolve({filter:/^\.\/(?:db|arweaveStorage|collectionQuoteReceipts|r2|notifications|multipartArchiveWorker)$/},args => ({
         path:args.path.slice(2),namespace:'approval-test',
       }));
-      builder.onLoad({filter:/.*/,namespace:'approval-test'},args => ({
-        contents:modules[args.path].map(name =>
+      builder.onLoad({filter:/.*/,namespace:'approval-test'},args => {
+        if (args.path === 'multipartArchiveWorker') return { contents:
+          'export const processNextMultipartArchive=()=>{throw new Error("Direct-worker fixture must not run the multipart worker");};',
+        };
+        return { contents:modules[args.path].map(name =>
           'export const '+name+'=(...args)=>globalThis['+JSON.stringify(contextKey)+'].'
             +name+'(...args);',
-        ).join('\n'),
-      }));
+        ).join('\n') };
+      });
     },
   }],
 });

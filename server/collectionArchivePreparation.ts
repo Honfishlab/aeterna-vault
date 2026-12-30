@@ -5,6 +5,8 @@ import { query, withTransaction } from './db';
 import { ARCHIVE_GCM_TAG_BYTES } from './collectionQuote';
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
 import { managedRecoveryAvailable, protectArchiveKey } from './managedArchiveRecovery';
+import { tickMultipartPreparation } from './multipartArchiveWorker';
+import { isMultipartStaging, multipartWorkerScope } from './multipartPlan';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
 
 class SourceUnavailable extends Error {}
@@ -29,7 +31,7 @@ async function claimReservedItem() {
     WITH candidate AS (
       SELECT i.batch_id,i.saved_item_id FROM archivist_collection_archive_items i
       JOIN archivist_collection_archive_approvals b ON b.id=i.batch_id AND b.user_id=i.user_id
-      WHERE b.state='approved' AND i.state IN ('reserved','preparing') AND i.next_attempt_at<=now()
+      WHERE b.state='approved' AND i.archive_kind='direct' AND i.state IN ('reserved','preparing') AND i.next_attempt_at<=now()
       ORDER BY i.next_attempt_at,i.job_id LIMIT 1 FOR UPDATE OF i SKIP LOCKED
     )
     UPDATE archivist_collection_archive_items i
@@ -171,8 +173,7 @@ async function prepare(item: ReservedItem) {
   }
 }
 
-export async function tickCollectionArchivePreparation() {
-  if (process.env.ARWEAVE_COLLECTION_APPROVAL_ENABLED !== 'true' || !managedRecoveryAvailable() || !r2Configured()) return false;
+async function prepareNextDirectArchive() {
   const item = await claimReservedItem();
   if (!item) return false;
   try {
@@ -189,4 +190,20 @@ export async function tickCollectionArchivePreparation() {
     if (status !== 'held') console.warn('Collection archive preparation needs attention',error instanceof Error ? error.name : 'UnknownError');
   }
   return true;
+}
+
+let preferMultipart = false;
+
+export async function tickCollectionArchivePreparation() {
+  if (process.env.ARWEAVE_COLLECTION_APPROVAL_ENABLED !== 'true' || !managedRecoveryAvailable() || !r2Configured()) return false;
+  const scope = multipartWorkerScope();
+  if (isMultipartStaging() && process.env.ARWEAVE_MULTIPART_SUBMIT_ENABLED === 'true') {
+    return scope?.kind === 'staging' ? tickMultipartPreparation(scope.parentId) : false;
+  }
+  if (scope?.kind !== 'production') return prepareNextDirectArchive();
+
+  preferMultipart = !preferMultipart;
+  return preferMultipart
+    ? (await tickMultipartPreparation()) || prepareNextDirectArchive()
+    : (await prepareNextDirectArchive()) || tickMultipartPreparation();
 }
