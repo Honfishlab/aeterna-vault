@@ -51,7 +51,7 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(24_000);
   await page.goto('/#archivist',{waitUntil:'domcontentloaded'});
-  await page.getByRole('button',{name:'Bring everything together'}).click();
+  await page.getByRole('button',{name:'Add files',exact:true}).click();
   await page.getByLabel('Project name').fill(title);
   assert.equal(await page.getByRole('checkbox',{name:/Suggest photo captions/}).isChecked(),false);
   await page.getByRole('checkbox',{name:/Suggest photo captions/}).check();
@@ -136,7 +136,7 @@ try {
   await send('GET',imageUrl,undefined,401,(await browser.newContext({baseURL:origin})).request);
   const reviewPage = await context.newPage();
   await reviewPage.goto('/?intake=#archivist',{waitUntil:'domcontentloaded'});
-  await reviewPage.getByRole('heading',{name:'Your first look'}).waitFor();
+  await reviewPage.getByRole('heading',{name:'Review your archive'}).waitFor();
   await reviewPage.getByRole('img',{name:photo.title}).first().waitFor();
   assert.equal((await read('/api/arweave/archive/jobs')).jobs?.length,0);
   console.log('Background review includes a thumbnail, Takeout date and album, duplicate count and a live Gemini caption. Family Recovery viewer hash matches and the account has zero archive jobs.');

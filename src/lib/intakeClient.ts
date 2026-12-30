@@ -68,6 +68,7 @@ interface IntakeUpload {
 }
 
 export const intakeRoute = '/api/archivist/intake';
+export const archiveIntakeRouteEvent = 'aeterna:archive-intake-route-change';
 export const intakeProjectRoute = (id: string) => intakeRoute + '/' + encodeURIComponent(id);
 
 export class IntakeRequestError extends Error {

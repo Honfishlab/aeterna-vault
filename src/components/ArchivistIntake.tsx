@@ -29,10 +29,10 @@ function ProjectForm({ submit, limits, busy }: { submit: (title: string, useAi: 
     if (title) submit(title, useAi);
   }
   return <section className={panel}>
-    <h2 className={heading}>Name your import</h2>
-    <p className={lighter + ' mt-2'}>Add up to {formatIntakeBytes(limits.bytes)} and {formatCount(limits.files)} files from several places. Your originals stay where they are.</p>
+    <h2 className={heading}>Name your archive draft</h2>
+    <p className={lighter + ' mt-2'}>Add up to {formatIntakeBytes(limits.bytes)} and {formatCount(limits.files)} files. Aeterna keeps upload copies in temporary private storage while you review them.</p>
     <form className="mt-4 space-y-5" onSubmit={create}>
-      <label className="grid max-w-lg gap-2 text-sm font-semibold text-[#fff0d7]">Project name<input className={field} name="title" maxLength={100} required placeholder="Our family photos and records" disabled={busy} /></label>
+      <label className="grid max-w-lg gap-2 text-sm font-semibold text-[#fff0d7]">Project name<input className={field} name="title" maxLength={100} required placeholder="My photos and records" disabled={busy} /></label>
       <label className="flex max-w-xl items-start gap-3 text-sm text-[#fff0d7]">
         <input className="mt-1 size-4 shrink-0 accent-[#f1d188]" type="checkbox" checked={useAi} onChange={event => setUseAi(event.target.checked)} disabled={busy} />
         <span>Suggest photo captions with Gemini<span className="mt-1 block text-[#e1d2eb]">Optional. Aeterna shares selected small photo previews with Google for suggestions.</span></span>
@@ -97,7 +97,7 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
       });
       setFailures(failed);
       setSelected(failed.map(entry => entry.input));
-      if (!failed.length) setNotice('Transfer complete. Add more files or ask the Archivist to sort this import.');
+      if (!failed.length) setNotice('Transfer complete. Add more files or sort these files for review.');
     } catch (reason) {
       setFailure(control.signal.aborted ? 'Upload paused. Choose Resume transfer to continue.' : findError(reason));
     } finally {
@@ -109,7 +109,7 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
   }
 
   return <section className={panel} aria-labelledby="intake-upload-title">
-    <h2 id="intake-upload-title" className={heading}>Where are your memories?</h2>
+    <h2 id="intake-upload-title" className={heading}>Choose files or folders</h2>
     <p className={lighter + ' mt-2'}>Add folders, loose files, or all the ZIP parts from an export. You can make several transfers into this project.</p>
     <div onDragOver={event => { event.preventDefault(); if (!locked) setOver(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false); }} onDrop={event => void drop(event)} className={'mt-5 rounded-xl border border-dashed p-5 ' + (over ? 'border-[#f5d68f] bg-[#342543]' : 'border-[#dfb260]/55 bg-[#120b21]')}>
       <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#fff0d7]"><CloudUpload size={20} aria-hidden="true" /> Drop files and folders here</p>
@@ -254,8 +254,9 @@ function AlbumSave({ project, albums, busy, error, change, clearError }: {
 
   if (save?.state === 'complete') {
     return <section className="mt-5 rounded-xl border border-[#92cbb6]/40 bg-[#18243a] p-4 sm:p-5" aria-labelledby="intake-save-heading">
-      <h3 id="intake-save-heading" className="flex items-center gap-2 font-semibold text-[#e8fff1]"><Check size={18} aria-hidden="true" className="text-[#9ddac6]" /> Collection saved</h3>
-      <p className={lighter + ' mt-2'}>{formatCount(save.items)} {save.items === 1 ? 'file is' : 'files are'} in My Collections. The collection stays available after this temporary import is deleted.</p>
+      <h3 id="intake-save-heading" className="flex items-center gap-2 font-semibold text-[#e8fff1]"><Check size={18} aria-hidden="true" className="text-[#9ddac6]" /> Private collection saved</h3>
+      <p className={lighter + ' mt-2'}>{formatCount(save.items)} {save.items === 1 ? 'file is' : 'files are'} in My Collections. Open the collection to get a quote for permanent Arweave storage.</p>
+      <p className={lighter + ' mt-2'}>You can delete this temporary import and keep the saved collection.</p>
       <a href={'/?intakeCollection=' + encodeURIComponent(save.collectionId) + '#collections'} className={primary + ' mt-4'}>Open saved collection <ArrowRight size={16} aria-hidden="true" /></a>
     </section>;
   }
@@ -286,8 +287,8 @@ function AlbumSave({ project, albums, busy, error, change, clearError }: {
   }
 
   return <section className="mt-5 rounded-xl border border-[#d6ad70]/35 bg-[#160f23] p-4 sm:p-5" aria-labelledby="intake-save-heading">
-    <h3 id="intake-save-heading" className="font-semibold text-[#fff0d7]">Save albums to My Collections</h3>
-    <p className={lighter + ' mt-2'}>Choose the albums you want to keep in your private vault. Saved files count toward your vault storage.</p>
+    <h3 id="intake-save-heading" className="font-semibold text-[#fff0d7]">Select albums for your archive</h3>
+    <p className={lighter + ' mt-2'}>Save your selection to My Collections, then review the one-time network fee before approving permanent storage. Saved private copies count toward your vault storage.</p>
     {albums.length > 0 ? <>
       {albums.length > 8 && <label className="mt-3 grid max-w-sm gap-1 text-sm text-[#fff0d7]">Find an album
         <input className={field} type="search" value={search} onChange={event => setSearch(event.target.value)} />
@@ -333,8 +334,8 @@ function IntakeReview({ project, inventory, album, status, page, update, loading
 }) {
   const pages = Math.ceil((inventory?.total || 0) / pageSize);
   return <section className={panel} aria-labelledby="intake-review-title">
-    <h2 className={heading} id="intake-review-title">Your first look</h2>
-    <p className={lighter + ' mt-2'}>Browse suggested albums and check duplicates or files the Archivist set aside.</p>
+    <h2 className={heading} id="intake-review-title">Review your archive</h2>
+    <p className={lighter + ' mt-2'}>Check the suggested albums, duplicates, and files that need attention. Choose which albums you want to preserve.</p>
     {project.aiStatus === 'unavailable' && <p className="mt-2 text-sm text-[#f9dea8]">AI captions were unavailable. The Archivist used your files’ dates, folders and descriptions.</p>}
     {project.aiStatus === 'partial' && <p className="mt-2 text-sm text-[#f9dea8]">AI captions are available for some of the selected previews.</p>}
     {project.save !== undefined && (inventory?.project.id === project.id || project.save) && <AlbumSave project={project} albums={inventory?.albums || []} busy={busy} error={saveError} change={saveChange} clearError={clearSaveError} />}
@@ -365,8 +366,8 @@ function IntakeReview({ project, inventory, album, status, page, update, loading
 function ProjectSummary({ project, busy, action }: { project: IntakeProject; busy: boolean; action: (action: 'delete' | 'extend') => void }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const expire = formatDate(project.expiresAt);
-  return <aside className={panel} aria-label="Import summary">
-    <h2 className={heading}>Import summary</h2>
+  return <aside className={panel} aria-label="Private import summary">
+    <h2 className={heading}>Private import summary</h2>
     <p className="mt-2 text-sm text-[#f5d594]">{projectLabels[project.state]}</p>
     <dl className="mt-3 space-y-2 text-sm">
       <div className="flex justify-between gap-3"><dt className="text-[#dbcce5]">Source files</dt><dd className="text-[#fff0d7]">{formatCount(project.files)}</dd></div>
@@ -378,7 +379,7 @@ function ProjectSummary({ project, busy, action }: { project: IntakeProject; bus
       })}
     </dl>
     {expire && <p className={lighter + ' mt-4'}>Temporary copies are available until {expire}.</p>}
-    <p className={lighter + ' mt-4 flex items-start gap-2'}><LockKeyhole size={16} aria-hidden="true" className="mt-1 shrink-0 text-[#9ddac6]" /> This private import is for review. Files remain outside permanent storage.</p>
+    <p className={lighter + ' mt-4 flex items-start gap-2'}><LockKeyhole size={16} aria-hidden="true" className="mt-1 shrink-0 text-[#9ddac6]" /> These are temporary private copies. Permanent storage starts after you approve an Arweave quote for your saved collection.</p>
     {project.state !== 'deleting' && project.state !== 'deleted' && <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#d6ad70]/25 pt-4">
       {project.state === 'review' && !project.extended && <button className={secondary} type="button" disabled={busy} onClick={() => action('extend')}>Extend review</button>}
       {!confirmDelete
@@ -518,9 +519,9 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-12">
     <header className="rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_46%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:p-8">
-      <button type="button" className={secondary} onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> My Archivist</button>
-      <h1 className="mt-5 break-words text-3xl font-semibold text-[#fce9bf] sm:text-4xl">{project ? project.title : 'Bring everything together'}</h1>
-      <p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Give the Archivist folders and exports from several places. Review the results in one private project.</p>
+      <button type="button" className={secondary} onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> My Permanent Archive</button>
+      <h1 className="mt-5 break-words text-3xl font-semibold text-[#fce9bf] sm:text-4xl">{project ? project.title : 'Add files'}</h1>
+      <p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Add files, folders, or export ZIPs in one private import. You choose what to preserve after reviewing it.</p>
     </header>
     {list.filter(item => item.state !== 'deleted').length > 1 && <nav className="flex flex-wrap items-end gap-3" aria-label="Private import projects">
       <label className="grid min-w-0 max-w-full gap-1 text-sm text-[#fff0d7]">Your imports

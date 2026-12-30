@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CloudUpload, Download, FileText, Film, FolderOpen, Image, Images, Loader2, Plus, Sparkles, Upload, X } from 'lucide-react';
+import { Archive, ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, ClipboardCheck, CloudUpload, Download, FileText, Film, FolderOpen, Image, Loader2, Plus, Sparkles, Upload, X } from 'lucide-react';
 import type { ArchivistProject, ArchivistProjectSummary } from '../lib/archivistTypes';
 import type { UserProfile } from '../types';
 import { ArchivistIntake } from './ArchivistIntake';
-import { intakeRequest, intakeRoute, type IntakeList } from '../lib/intakeClient';
+import { archiveIntakeRouteEvent, intakeRequest, intakeRoute, type IntakeList } from '../lib/intakeClient';
 
 type Props = {
   user: UserProfile | null;
@@ -125,10 +125,10 @@ function ProjectBriefForm({ plan, sourceCount, sourceAlbums, aiAvailable, busy, 
     <h2 className="text-2xl font-semibold text-[#f7e3b7]">{plan ? 'Project plan' : 'Tell the Archivist what to organize'}</h2>
     <div className="mt-5 grid gap-4">
       <label className="grid gap-2 text-sm font-semibold text-[#f7e5d3]">Project name
-        <input value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} placeholder="Our family photo collection" required maxLength={100} className={field} />
+        <input value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} placeholder="My photo collection" required maxLength={100} className={field} />
       </label>
       <label className="grid gap-2 text-sm font-semibold text-[#f7e5d3]">What would you like the Archivist to do?
-        <textarea value={form.brief} onChange={event => setForm({ ...form, brief: event.target.value })} placeholder="Group our family photos into albums, with short captions and titles we can review." required maxLength={2400} rows={3} className={field} />
+        <textarea value={form.brief} onChange={event => setForm({ ...form, brief: event.target.value })} placeholder="Group my photos into albums with short captions and titles I can review." required maxLength={2400} rows={3} className={field} />
       </label>
       {aiAvailable && <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#d6ad70]/20 bg-[#110b1e] px-4 py-3 text-sm">
         <input className="mt-1 h-4 w-4 accent-[#f1d188]" type="checkbox" checked={form.useAi} onChange={event => setForm({ ...form, useAi: event.target.checked })} />
@@ -149,7 +149,7 @@ function ProjectBriefForm({ plan, sourceCount, sourceAlbums, aiAvailable, busy, 
         </select>
       </label>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={secondary} onClick={onAddFiles} disabled={busy}><Upload size={16} aria-hidden="true" /> Add files</button>
+        <button type="button" className={secondary} onClick={onAddFiles} disabled={busy}><Upload size={16} aria-hidden="true" /> Add files to vault</button>
         <button type="button" className={secondary} onClick={onOpenImports} disabled={busy}><CloudUpload size={16} aria-hidden="true" /> Cloud imports</button>
         <button type="button" className="min-h-11 px-2 text-sm text-[#f3d797] underline underline-offset-4" onClick={onRefresh} disabled={busy}>Refresh count</button>
       </div>
@@ -248,10 +248,26 @@ function AlbumCollection({ groups, review, busy, onApprove }: {
         const draft = editsFor(group);
         return { id: group.id, title: draft.title.trim(), description: draft.description.trim(), approved: draft.keep, items: Object.entries<string>(draft.captions).map(([id, caption]) => ({ id, caption: caption.trim() })) };
       }))}><Check size={16} aria-hidden="true" /> Save collection</button>
-      <p className="text-xs text-[#decce9]">The collection stays private in your vault.</p>
+      <p className="text-xs text-[#decce9]">This saves a private collection of files you already have in your vault.</p>
     </div>}
     {preview && <MediaPreview item={preview} onClose={() => setPreview(undefined)} />}
   </>;
+}
+
+const archiveSteps = [
+  { icon: Upload, heading: 'Add files', description: 'Upload files or folders to temporary private storage for review.' },
+  { icon: ClipboardCheck, heading: 'Review your archive', description: 'Choose the files to preserve, then approve the one-time Arweave network fee in My Collections.' },
+  { icon: Archive, heading: 'Open or recover your archive', description: 'After Arweave confirms storage, open your archive and save a copy of its proof and recovery files.' },
+];
+
+function ArchiveSteps() {
+  return <ol className={`${panel} grid gap-5 p-5 sm:grid-cols-3 sm:p-7`} aria-label="Permanent archive steps">
+    {archiveSteps.map(({ icon: Icon, heading, description }) => <li key={heading}>
+      <Icon size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" />
+      <h2 className="text-base font-semibold text-[#fff0d7]">{heading}</h2>
+      <p className="mt-1 text-sm leading-6 text-[#e0cfea]">{description}</p>
+    </li>)}
+  </ol>;
 }
 
 export function ArchivistServiceView(props: Props) {
@@ -259,16 +275,11 @@ export function ArchivistServiceView(props: Props) {
   if (user) return <div key={user.id}><ArchivistSignedIn {...props} /></div>;
   return <div className="mx-auto max-w-5xl space-y-6 pb-12">
     <section className="overflow-hidden rounded-3xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102547_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center px-6 py-14 sm:px-10 sm:py-16">
-      <p className="flex items-center gap-2 text-sm font-semibold text-[#f5d78b]"><Sparkles size={17} aria-hidden="true" /> Aeterna AI Archivist</p>
-      <h1 className="mt-4 max-w-xl text-4xl font-semibold leading-tight text-[#fce9bf] sm:text-5xl">Turn your family photos into albums</h1>
-      <p className="mt-4 max-w-xl text-base leading-7 text-[#f0e2f4]">Tell the Archivist what you want to preserve. It will group your memories and prepare a collection for you to review.</p>
-      <button type="button" onClick={onSignIn} className={`${primary} mt-6`}>Start an archive project <ArrowRight size={17} aria-hidden="true" /></button>
+      <h1 className="max-w-xl text-4xl font-semibold leading-tight text-[#fce9bf] sm:text-5xl">My Permanent Archive</h1>
+      <p className="mt-4 max-w-xl text-base leading-7 text-[#f0e2f4]">Preserve the files you choose with an encrypted permanent copy on Arweave.</p>
+      <button type="button" onClick={onSignIn} className={`${primary} mt-6`}>Sign in to start <ArrowRight size={17} aria-hidden="true" /></button>
     </section>
-    <ol className={`${panel} grid gap-5 p-5 sm:grid-cols-3 sm:p-7`} aria-label="How the Archivist works">
-      <li><Upload size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Bring your memories</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Add files from your device or bring in photos from Google.</p></li>
-      <li><Sparkles size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Review the suggestions</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Check album titles and add details your family knows best.</p></li>
-      <li><Images size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Enjoy your collection</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Browse your approved albums in My Collections.</p></li>
-    </ol>
+    <ArchiveSteps />
   </div>;
 }
 
@@ -284,11 +295,16 @@ function ArchivistSignedIn(props: Props) {
     const controller = new AbortController();
     const checkLocation = () => setOpen(intentIsOpen());
     window.addEventListener('popstate', checkLocation);
+    window.addEventListener(archiveIntakeRouteEvent, checkLocation);
     intakeRequest<IntakeList>(intakeRoute, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setIntake(result); })
       .catch(() => undefined)
       .finally(() => { if (!controller.signal.aborted) setChecked(true); });
-    return () => { controller.abort(); window.removeEventListener('popstate', checkLocation); };
+    return () => {
+      controller.abort();
+      window.removeEventListener('popstate', checkLocation);
+      window.removeEventListener(archiveIntakeRouteEvent, checkLocation);
+    };
   }, [open]);
 
   function navigate(toIntake: boolean) {
@@ -302,10 +318,16 @@ function ArchivistSignedIn(props: Props) {
 
   if (open && intake?.enabled) return <ArchivistIntake options={intake} onBack={() => navigate(false)} />;
   if (open && !checked) return <p className="mx-auto max-w-6xl text-[#eadcf1]" role="status">Loading private imports…</p>;
-  return <ArchivistWorkspace {...props} intakeUnavailable={open} onOpenIntake={intake?.enabled ? () => navigate(true) : undefined} />;
+  const reviewReady = intake?.projects.some(project => project.state === 'review' && project.save?.state !== 'complete') ?? false;
+  return <ArchivistWorkspace {...props} intakeUnavailable={checked && !intake?.enabled}
+    onOpenIntake={intake?.enabled ? () => navigate(true) : undefined} reviewReady={reviewReady} />;
 }
 
-function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion, onOpenIntake, intakeUnavailable }: Props & { onOpenIntake?: () => void; intakeUnavailable: boolean }) {
+function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion, onOpenIntake, intakeUnavailable, reviewReady }: Props & {
+  onOpenIntake?: () => void;
+  intakeUnavailable: boolean;
+  reviewReady: boolean;
+}) {
   const [projects, setProjects] = useState<ArchivistProjectSummary[]>([]);
   const [sourceCount, setSourceCount] = useState(0);
   const [sourceAlbums, setSourceAlbums] = useState<SourceAlbum[]>([]);
@@ -417,13 +439,18 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-12">
     <header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:p-8">
-      <div><h1 className="text-3xl font-semibold text-[#fce9bf] sm:text-4xl">My Archivist</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Start a project, review suggested albums, and save a collection for your family.</p></div>
+      <div><h1 className="text-3xl font-semibold text-[#fce9bf] sm:text-4xl">My Permanent Archive</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Choose what you want to keep and preserve an encrypted copy on Arweave.</p></div>
       <div className="flex flex-wrap gap-2">
-        {onOpenIntake && <button type="button" className={primary} disabled={busy} onClick={onOpenIntake}><CloudUpload size={16} aria-hidden="true" /> Bring everything together</button>}
-        {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
+        {onOpenIntake && <button type="button" className={primary} disabled={busy} onClick={onOpenIntake}><CloudUpload size={16} aria-hidden="true" /> {reviewReady ? 'Review your archive' : 'Add files'}</button>}
+        <button type="button" className={secondary} onClick={onOpenCollections}><FolderOpen size={16} aria-hidden="true" /> Open or recover your archive</button>
       </div>
     </header>
-    {intakeUnavailable && <p className={`${panel} px-4 py-3 text-sm text-[#f3e1f5]`} role="status">Private imports are currently unavailable here.</p>}
+    {intakeUnavailable && <p className={`${panel} px-4 py-3 text-sm text-[#f3e1f5]`} role="status">New archive uploads are currently unavailable.</p>}
+    <ArchiveSteps />
+    <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
+      <div><h2 className="text-xl font-semibold text-[#f7e3b7]">Organize files already in your vault</h2><p className="mt-1 text-sm text-[#decce9]">Use an Archivist project to organize your existing private collections.</p></div>
+      {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
+    </div>
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d3819f] bg-[#43162c] px-4 py-3 text-sm text-[#ffebf2]">{error}<button type="button" className="underline underline-offset-4" onClick={() => { setError(''); setListVersion(version => version + 1); setDetailVersion(version => version + 1); }}>Refresh projects</button></div>}
     {notice && <p role="status" className="rounded-xl border border-[#e2bd7d]/30 bg-[#201631] px-4 py-3 text-sm text-[#f9e7c4]">{notice}</p>}
     <div className={`grid items-start gap-5 ${projects.length > 0 ? 'lg:grid-cols-[225px_minmax(0,1fr)]' : ''}`}>

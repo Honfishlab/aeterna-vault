@@ -128,7 +128,7 @@ export class ArchivePassphraseError extends Error {
 
 export async function downloadVerifiedArchiveCiphertext(
   record: Pick<PermanentRecoveryMedia, 'id' | 'transactionId' | 'payloadHash' | 'sizeBytes' | 'hasCachedArchiveCiphertext'>,
-  signal: AbortSignal, onProgress: (percent: number) => void = () => {},
+  signal: AbortSignal, onProgress: (percent: number) => void = () => {}, privateReadPath?: string,
 ) {
   const size = Number(record.sizeBytes);
   if (!/^[A-Za-z0-9_-]{43}$/.test(record.transactionId) || !/^[a-f\d]{64}$/i.test(record.payloadHash) ||
@@ -137,11 +137,11 @@ export async function downloadVerifiedArchiveCiphertext(
   }
   const gateways = [`https://arweave.net/raw/${record.transactionId}`, `https://ardrive.net/${record.transactionId}`];
   let cipher: ArrayBuffer | undefined;
-  if (record.hasCachedArchiveCiphertext === true) {
+  if (privateReadPath || record.hasCachedArchiveCiphertext === true) {
     signal.throwIfAborted();
     onProgress(0);
     try {
-      const cached = `/api/arweave/archive/cached-ciphertext/${encodeURIComponent(record.id)}`;
+      const cached = privateReadPath || `/api/arweave/archive/cached-ciphertext/${encodeURIComponent(record.id)}`;
       cipher = await verifiedCipher(cached, size, record.payloadHash, signal, onProgress, true);
     } catch {
       signal.throwIfAborted();

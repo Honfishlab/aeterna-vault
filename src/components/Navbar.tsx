@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import {
-  Archive, BookOpen, ChevronDown, FileText, HardDrive, House, Images, KeyRound,
-  Lock, Settings, Sparkles, Trash2, Users, Wallet,
+  Archive, BookOpen, ChevronDown, Coins, FileText, HardDrive, House, Images, KeyRound,
+  Lock, Settings, Trash2, Users, Wallet,
 } from 'lucide-react';
 import type { UserProfile, ViewMode } from '../types';
 import { AeternaLogo } from './AeternaLogo';
@@ -17,26 +17,25 @@ interface NavbarProps {
 }
 
 const destinations: { id: ViewMode; label: string; icon: LucideIcon }[] = [
-  { id: 'archivist', label: 'My Archivist', icon: Sparkles },
+  { id: 'archivist', label: 'My Permanent Archive', icon: Archive },
   { id: 'collections', label: 'My Collections', icon: Images },
-  { id: 'family', label: 'Family', icon: Users },
   { id: 'account', label: 'My Account', icon: Settings },
 ];
 
 const relatedViews: Partial<Record<ViewMode, ViewMode>> = {
   search: 'collections', empty: 'collections',
-  inheritance: 'family', legacy: 'family', memorials: 'family', locker: 'family',
   immortal: 'account', storage: 'account', recycle: 'account', audit: 'account',
 };
 
 const vaultTools: { id: ViewMode; label: string; icon: LucideIcon }[] = [
   { id: 'dashboard', label: 'Vault overview', icon: House },
-  { id: 'immortal', label: 'Vault Security', icon: Archive },
+  { id: 'immortal', label: 'Vault Security', icon: Lock },
   { id: 'imports', label: 'Import activity', icon: FileText },
   { id: 'storage', label: 'Storage', icon: HardDrive },
   { id: 'recycle', label: 'Recycle bin', icon: Trash2 },
   { id: 'audit', label: 'Activity log', icon: BookOpen },
-  { id: 'pricing', label: 'Plans', icon: Lock },
+  { id: 'pricing', label: 'Permanent storage costs', icon: Coins },
+  { id: 'family', label: 'Family tools', icon: Users },
 ];
 
 const utilityClass = 'flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-[#E8DDF5] hover:bg-[#DFB260]/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FFF2A8]';
@@ -136,7 +135,7 @@ export function Navbar({ currentView, onSelectView, onOpenWallet, currentUser, o
         </div>
       </header>
 
-      <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-4 border-t border-[#DFB260]/30 bg-[#120B21] px-1 pb-[max(env(safe-area-inset-bottom),0.25rem)] pt-1 md:hidden">
+      <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-3 border-t border-[#DFB260]/30 bg-[#120B21] px-1 pb-[max(env(safe-area-inset-bottom),0.25rem)] pt-1 md:hidden">
         {renderDestinations(true)}
       </nav>
     </>

@@ -14,17 +14,47 @@ test("uses task-focused desktop navigation and an accessible mobile bottom bar",
   await page.setViewportSize({width:1440,height:900});
   await page.goto("/#storage");
   const desktop = page.getByRole("navigation",{name:"Primary navigation"});
-  await expect(desktop.getByRole("button")).toHaveText(["My Archivist","My Collections","Family","My Account"]);
+  await expect(desktop.getByRole("button")).toHaveText(["My Permanent Archive","My Collections","My Account"]);
   await page.getByText("More",{exact:true}).click();
   await expect(page.getByRole("link",{name:"Family Recovery",exact:true})).toHaveAttribute("href","/family-recovery");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("link",{name:"Family Recovery",exact:true})).toBeHidden();
   await page.setViewportSize({width:390,height:844});
   const mobile = page.getByRole("navigation",{name:"Mobile navigation"});
-  await expect(mobile.getByRole("button")).toHaveText(["My Archivist","My Collections","Family","My Account"]);
-  await mobile.getByRole("button",{name:"Family",exact:true}).click();
+  await expect(mobile.getByRole("button")).toHaveText(["My Permanent Archive","My Collections","My Account"]);
+  await page.getByText("More",{exact:true}).click();
+  await page.getByRole("button",{name:"Family tools",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Family",exact:true})).toBeVisible();
   await expect(page.getByRole("link",{name:"Open Family Recovery",exact:true})).toHaveAttribute("href","/family-recovery");
+});
+
+test("opens private intake and saved collections from My Permanent Archive", async ({ page }) => {
+  await page.route("**/api/archivist/intake", route => route.fulfill({ json: {
+    enabled: true,
+    projects: [],
+    limits: { bytes: 100_000_000_000, files: 25_000 },
+  } }));
+  await page.route("**/api/archivist/projects", route => route.fulfill({ json: { projects: [], sourceCount: 0 } }));
+  await page.route("**/api/archivist/saved-collections", route => route.fulfill({ json: { collections: [] } }));
+  await page.goto("/#archivist");
+
+  await expect(page.getByRole("heading", { name: "My Permanent Archive" })).toBeVisible();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Add files", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create private import" })).toBeVisible();
+  await expect(page.getByText(/temporary private storage while you review/)).toBeVisible();
+
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("button", { name: "My Permanent Archive", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "My Permanent Archive", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open or recover your archive" }).click();
+  await expect(page.getByRole("heading", { name: "My Collections", exact: true })).toBeVisible();
+
+  await page.getByText("More", { exact: true }).click();
+  await page.getByRole("button", { name: "Permanent storage costs" }).click();
+  await expect(page.getByRole("heading", { name: "Permanent storage costs" })).toBeVisible();
+  await expect(page.getByText(/one-time network fee/)).toBeVisible();
+  await page.getByRole("button", { name: "Start an archive" }).click();
+  await expect(page.getByRole("heading", { name: "My Permanent Archive" })).toBeVisible();
 });
 
 test("defaults new uploads to account recovery and keeps an independent passphrase option", async ({ page }) => {
