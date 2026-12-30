@@ -208,7 +208,10 @@ async function multipartProof(owner: string, id: string, jobId: string, verify: 
     encrypted_bytes AS "sizeBytes",transaction_id AS "transactionId",payload_sha256 AS "payloadHash",
     reward_winston AS "rewardWinston",confirmed_at AS "confirmedAt",attempts AS "submissionAttempts",
     EXISTS (SELECT 1 FROM audit_events a WHERE a.user_id=$2 AND a.entity_id=p.id
-      AND a.entity_type='archive_component' AND a.event_type='archive.multipart_staging_ack_lost') AS "stagingInterruptionObserved"
+      AND a.entity_type='archive_component' AND a.event_type='archive.multipart_staging_ack_lost') AS "stagingInterruptionObserved",
+    (SELECT a.metadata->>'transactionId' FROM audit_events a WHERE a.user_id=$2 AND a.entity_id=p.id
+      AND a.entity_type='archive_component' AND a.event_type='archive.multipart_production_ack_lost'
+      ORDER BY a.id LIMIT 1) AS "productionInterruptedTransactionId"
     FROM archivist_multipart_parts p WHERE parent_job_id=$1 ORDER BY part_index`, [jobId, owner]);
   const response = securityJson({ ...receipt, format: 'aeterna-multipart-v1', components });
   response.headers.set('Content-Disposition', 'attachment; filename="aeterna-' + jobId + '-receipt.json"');
