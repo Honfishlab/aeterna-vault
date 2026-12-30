@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Download, FileText, F
 import { formatIntakeBytes } from '../lib/intakeDeviceFiles';
 import type { SavedCollectionDetail, SavedCollectionItem, SavedCollectionList, SavedCollectionSummary } from '../lib/savedCollections';
 import { CollectionArweaveQuote } from './CollectionArweaveQuote';
+import { PermanentDelivery } from './PermanentDelivery';
 
 const BASE = '/api/archivist/saved-collections';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -272,6 +273,7 @@ export function SavedIntakeCollection({ id,onBack,onDeleted }: {
                 </div>
               )}
             </section>
+            {detail.collection.id === id && <div key={'delivery-' + id}><PermanentDelivery collectionId={id} title={detail.collection.title} /></div>}
             <div key={id}><CollectionArweaveQuote collectionApi={collectionApi(id)} /></div>
             <section aria-labelledby="saved-files-heading" className={panel} aria-busy={loading}>
               <h3 id="saved-files-heading" className="mb-4 break-words text-lg font-semibold text-[#FFF2CF]">{heading}</h3>

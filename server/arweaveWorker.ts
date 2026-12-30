@@ -4,6 +4,8 @@ import { APPROVAL_INVALID, APPROVAL_LEASE_LOST, APPROVED_FEE_EXCEEDED, ORIGINAL_
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
 import { r2Bucket, r2Modules } from './r2';
 import { deadLetter, heartbeat, notifyUser } from './notifications';
+import { processNextMultipartArchive } from './multipartArchiveWorker';
+import { isMultipartStaging, multipartWorkerScope } from './multipartPlan';
 
 interface ArchiveJob {
   id: string;
@@ -24,12 +26,28 @@ interface ArchiveJob {
 }
 
 let busy = false;
+let preferMultipart = false;
 
 export function startArweaveWorker() {
   if (busy) return { accepted: false, busy: true };
   busy = true;
-  void processNextArweaveJob().catch(error => console.error('Arweave worker failed', error)).finally(() => { busy = false; });
+  void dispatchArchiveWorker().catch(error => console.error('Arweave worker failed', error)).finally(() => { busy = false; });
   return { accepted: true, busy: false };
+}
+
+async function dispatchArchiveWorker() {
+  const scope = multipartWorkerScope();
+  const stagingTrial = isMultipartStaging() && process.env.ARWEAVE_MULTIPART_SUBMIT_ENABLED === 'true';
+  if (!stagingTrial && scope?.kind !== 'production') return processNextArweaveJob();
+  const configured = arweaveArchiveConfigured();
+  await heartbeat('arweave-worker', { configured });
+  if (!configured) return { configured: false };
+  if (stagingTrial) return scope?.kind === 'staging' ? processNextMultipartArchive(scope.parentId) : null;
+
+  preferMultipart = !preferMultipart;
+  return preferMultipart
+    ? (await processNextMultipartArchive()) ?? processDirectArchive()
+    : (await processDirectArchive()) ?? processNextMultipartArchive();
 }
 
 async function readR2Archive(key: string) {
@@ -88,8 +106,10 @@ async function validateCollectionApproval(q: typeof query, job: ArchiveJob, leas
 export async function processNextArweaveJob(readArchive = readR2Archive) {
   const configured = arweaveArchiveConfigured();
   await heartbeat('arweave-worker', { configured });
-  if (!configured) return { configured: false };
+  return configured ? processDirectArchive(readArchive) : { configured: false };
+}
 
+async function processDirectArchive(readArchive = readR2Archive) {
   const lease = crypto.randomUUID();
   const pinnedJob = process.env.ARWEAVE_WORKER_JOB_ID?.trim() || null;
   const [job] = await query<ArchiveJob>(`UPDATE arweave_storage_jobs

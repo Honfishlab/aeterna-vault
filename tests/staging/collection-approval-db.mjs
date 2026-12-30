@@ -25,6 +25,11 @@ Object.assign(process.env,{
   ARWEAVE_COLLECTION_APPROVAL_ENABLED:'true',
   ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL:'',
   ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS:'false',
+  ARWEAVE_MULTIPART_ENABLED:'false',
+  ARWEAVE_MULTIPART_SUBMIT_ENABLED:'false',
+  ARWEAVE_MULTIPART_WORKER_PARENT_ID:'',
+  ARWEAVE_MULTIPART_TEST_LOST_ACK:'',
+  ARWEAVE_WORKER_JOB_ID:'',
   ARWEAVE_ARCHIVE_SIGNER_JWK:'fixture-only-never-used',
   ARWEAVE_MAX_FEE_WINSTON:'500',
   R2_BUCKET_NAME:'synthetic-vault',
@@ -71,24 +76,25 @@ async function createOwner() {
   return {id,email};
 }
 
-async function storeFile(owner,bytes) {
+async function storeFile(owner,bytes,{contentType=mime,size=bytes.length}={}) {
   const collection = randomUUID(),id = randomUUID(),mediaId = randomUUID();
-  const path = 'Fixture album/photo-' + id + '.png';
+  const path = 'Fixture album/file-' + id + (contentType === 'video/mp4' ? '.mp4' : '.png');
   const key = 'synthetic/' + mediaId;
   const sourceHash = sha(bytes);
-  fixtureObjects.set(key,{bytes,mime});
+  fixtureObjects.set(key,{bytes,mime:contentType});
   await sql("INSERT INTO archivist_saved_collections(id,user_id,title,selected_albums,state,item_count,album_count,bytes,copied_count,saved_at)"
-    +" VALUES($1,$2,'Fixture',ARRAY['Fixture album'],'complete',1,1,$3,1,now())",[collection,owner.id,bytes.length]);
+    +" VALUES($1,$2,'Fixture',ARRAY['Fixture album'],'complete',1,1,$3,1,now())",[collection,owner.id,size]);
   await sql("INSERT INTO media_objects(id,user_id,object_key,original_name,content_type,size_bytes,status)"
-    +" VALUES($1,$2,$3,$4,$5,$6,'ready')",[mediaId,owner.id,key,path.split('/')[1],mime,bytes.length]);
+    +" VALUES($1,$2,$3,$4,$5,$6,'ready')",[mediaId,owner.id,key,path.split('/')[1],contentType,size]);
   await sql("INSERT INTO archivist_saved_collection_items(id,collection_id,media_id,source_item_id,album,title,path,mime_type,size,source_hash,copied)"
-    +" VALUES($1,$2,$3,$1,'Fixture album','Fixture photo',$4,$5,$6,$7,true)",[id,collection,mediaId,path,mime,bytes.length,sourceHash]);
-  return {collection,key,plan:{id,mediaId,sourceHash,size:bytes.length,fee:'100'}};
+    +" VALUES($1,$2,$3,$1,'Fixture album','Fixture original',$4,$5,$6,$7,true)",[id,collection,mediaId,path,contentType,size,sourceHash]);
+  return {collection,key,plan:{id,mediaId,sourceHash,size,fee:'100'}};
 }
 
 try {
   await build({stdin:{contents:
     'export * from "./server/collectionArchiveApproval.ts"; export * from "./server/collectionArchivePreparation.ts";'
+    +' export * from "./server/multipartPlan.ts";'
     +' export {openProtectedArchiveKey} from "./server/managedArchiveRecovery.ts";',
   resolveDir:fileURLToPath(new URL('../..',import.meta.url)),loader:'ts'},bundle:true,packages:'external',platform:'node',format:'esm',outfile:modulePath});
   const app = await import(pathToFileURL(modulePath));
@@ -160,6 +166,73 @@ try {
   assert.equal(await app.tickCollectionArchivePreparation(),true);
   assert.equal((await app.collectionArchiveApprovalStatus(owner.id,tampered.collection)).held,1);
   assert.equal((await sql('SELECT count(*)::int AS count FROM arweave_storage_jobs WHERE user_id=$1',[owner.id]))[0].count,1);
+
+  const ownerAccount = {...owner,role:'Vault Owner'};
+  const otherAccount = {...outsider,role:'Vault Owner'};
+  Object.assign(process.env,{
+    APP_BASE_URL:'https://aeterna-vault-zawj.onrender.com',
+    ARWEAVE_COLLECTION_APPROVAL_ALLOW_ALL_OWNERS:'true',
+    ARWEAVE_MULTIPART_ENABLED:'true',
+    ARWEAVE_MULTIPART_SUBMIT_ENABLED:'true',
+    ARWEAVE_MULTIPART_MAX_FEE_WINSTON:'1000',
+    ARWEAVE_MULTIPART_APPROVER_USER_ID:'',
+  });
+  assert.equal(app.canApproveMultipartCollectionArchive(ownerAccount),false);
+  process.env.ARWEAVE_MULTIPART_APPROVER_USER_ID = owner.id;
+  assert.deepEqual(app.multipartWorkerScope(),{kind:'production',ownerId:owner.id});
+  assert.equal(app.canApproveMultipartCollectionArchive(ownerAccount),true);
+  assert.equal(app.canApproveCollectionArchive(outsider.email,'Vault Owner'),true);
+  assert.equal(app.canApproveMultipartCollectionArchive(otherAccount),false);
+  assert.equal(app.canApproveMultipartCollectionArchive({...ownerAccount,role:'Trustee'}),false);
+  for (const [setting,disabled] of [
+    ['APP_BASE_URL','https://local.example.test'],['ARWEAVE_WORKER_JOB_ID',randomUUID()],
+    ['ARWEAVE_MULTIPART_WORKER_PARENT_ID',randomUUID()],['ARWEAVE_MULTIPART_TEST_LOST_ACK','true'],
+    ['ARWEAVE_MULTIPART_SUBMIT_ENABLED','false'],['ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL',owner.email],
+  ]) {
+    const originalValue = process.env[setting];
+    process.env[setting] = disabled;
+    assert.equal(app.multipartWorkerScope(),null);
+    assert.equal(app.canApproveMultipartCollectionArchive(ownerAccount),false);
+    process.env[setting] = originalValue;
+  }
+  process.env.APP_BASE_URL = 'https://aeterna-archivist-staging.onrender.com';
+  process.env.ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL = owner.email;
+  process.env.ARWEAVE_MULTIPART_SUBMIT_ENABLED = 'false';
+  assert.equal(app.multipartWorkerScope(),null);
+  assert.equal(app.canApproveMultipartCollectionArchive(ownerAccount),true);
+  assert.equal(app.canApproveMultipartCollectionArchive(otherAccount),false);
+  process.env.APP_BASE_URL = 'https://aeterna-vault-zawj.onrender.com';
+  process.env.ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL = '';
+  process.env.ARWEAVE_MULTIPART_SUBMIT_ENABLED = 'true';
+
+  const videoMetadata = {contentType:'video/mp4',size:101*1024*1024+37};
+  const videoContent = randomBytes(256);
+  const video = await storeFile(owner,videoContent,videoMetadata);
+  const outsiderVideo = await storeFile(outsider,randomBytes(256),videoMetadata);
+  for (const file of [video,outsiderVideo]) {
+    const components = app.multipartLayout(file.plan.size).map(part => ({...part,fee:'100'}));
+    file.plan = {...file.plan,archiveKind:'multipart',fee:String(components.length*100),components};
+  }
+  const outsiderQuote = await app.saveCollectionArchiveQuote(outsider.id,outsiderVideo.collection,outsiderVideo.plan.fee,
+    new Date(Date.now()+300_000).toISOString(),[outsiderVideo.plan]);
+  await assert.rejects(() => app.approveCollectionArchive(outsider,outsiderVideo.collection,outsiderQuote,outsiderVideo.plan.fee),{status:403});
+  const videoQuote = await quote(video);
+  await assert.rejects(() => app.approveCollectionArchive(owner,video.collection,videoQuote,'501'),/quote changed/);
+  const [unreserved] = await sql('SELECT count(*)::int AS count FROM archivist_multipart_parts p'
+    + ' JOIN archivist_collection_archive_items i ON i.job_id=p.parent_job_id WHERE i.user_id=ANY($1::text[])',[[owner.id,outsider.id]]);
+  assert.equal(unreserved.count,0);
+  const multipart = await app.approveCollectionArchive(owner,video.collection,videoQuote,'500');
+  assert.equal(multipart.totalWinston,'500');
+  assert.equal(multipart.multipart.parts,4);
+  assert.equal(multipart.multipart.manifests,1);
+  assert.equal((await app.approveCollectionArchive(owner,video.collection,videoQuote,'500')).id,videoQuote);
+  const [reserved] = await sql('SELECT count(*)::int AS count FROM archivist_multipart_parts WHERE parent_job_id=$1',[multipart.multipart.parentJobId]);
+  assert.equal(reserved.count,5);
+  const sameVideo = await storeFile(owner,videoContent,videoMetadata);
+  sameVideo.plan = {...sameVideo.plan,archiveKind:'multipart',fee:video.plan.fee,components:video.plan.components};
+  const sameVideoQuote = await quote(sameVideo);
+  await assert.rejects(() => app.approveCollectionArchive(owner,sameVideo.collection,sameVideoQuote,'500'),/eligible files changed/);
+  console.log('Verified the sole production multipart approver, exact fee, existing direct access, staged quote compatibility, replay, and duplicate blocking. No network requests.');
   console.log('Verified expired/changed quotes, owner scope, replay, pending and confirmed duplicates, exact budget, managed encrypted round-trip and tampered bytes on disposable local PostgreSQL. No network requests.');
 } finally {
   S3Client.prototype.send = originalSend;

@@ -8,10 +8,11 @@ type ReceiptRow = {
   status: string;
   transactionId: string | null;
   originalName: string;
-  encryptedBytes: string;
+  encryptedBytes: string | null;
   linkedBytes: string | null;
   encryptionAlgorithm: string;
   originalHashes: string[];
+  exactHashOnly?: boolean;
 };
 
 type ReceiptSizeIndex = Map<number, CollectionReceiptDisposition>;
@@ -87,7 +88,7 @@ export function indexCollectionQuoteReceipts(rows: ReceiptRow[]): CollectionQuot
     const sizes = originalSizes(row);
     const hash = row.originalHashes.length === 1 && SOURCE_HASH.test(row.originalHashes[0])
       ? row.originalHashes[0].toLowerCase() : null;
-    if (row.mediaId) add(index.media, row.mediaId, sizes, disposition);
+    if (row.mediaId) add(index.media, row.mediaId, sizes, row.exactHashOnly ? 'receiptReview' : disposition);
     if (hash) {
       add(index.hashes, hash, sizes, disposition);
     } else {
@@ -123,7 +124,7 @@ export async function loadCollectionQuoteReceiptIndex(
         WHEN a.collection_batch_id IS NOT NULL AND a.source_sha256 ~ '^[a-f0-9]{64}$'
           THEN ARRAY[a.source_sha256]
         ELSE coalesce(o.hashes, ARRAY[]::text[])
-      END AS "originalHashes"
+      END AS "originalHashes", false AS "exactHashOnly"
     FROM arweave_storage_jobs a
     LEFT JOIN media_objects m ON m.id=a.media_object_id AND m.user_id=a.user_id
     LEFT JOIN original_hashes o ON o.media_id=m.id
@@ -140,6 +141,23 @@ export async function loadCollectionQuoteReceiptIndex(
       OR a.attempts>0
       OR a.error_message='LEGACY_ARCHIVE_RECONCILIATION_REQUIRED'
     )
+    UNION ALL
+    SELECT i.media_id,
+      CASE WHEN proof.transaction_id IS NOT NULL THEN 'confirmed'
+        WHEN i.state IN ('reserved','preparing','queued') THEN 'staging' ELSE 'held' END,
+      proof.transaction_id,coalesce(s.path,''),NULL::text,i.original_size::text,'AES-256-GCM',
+      ARRAY[i.source_sha256],true
+    FROM archivist_collection_archive_items i
+    LEFT JOIN archivist_saved_collection_items s ON s.id=i.saved_item_id
+    LEFT JOIN LATERAL (
+      SELECT p.transaction_id FROM archivist_multipart_parts p
+      WHERE p.parent_job_id=i.job_id AND p.kind='manifest' AND p.state='confirmed' AND i.state='confirmed'
+        AND p.transaction_id IS NOT NULL AND p.payload_sha256 IS NOT NULL AND p.confirmed_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM archivist_multipart_parts child
+          WHERE child.parent_job_id=i.job_id AND (child.state<>'confirmed' OR child.transaction_id IS NULL
+            OR child.payload_sha256 IS NULL OR child.confirmed_at IS NULL))
+    ) proof ON true
+    WHERE i.user_id=$1 AND i.archive_kind='multipart' AND ($2::text IS NULL OR i.job_id<>$2)
   `, [owner, options.excludeJobId ?? null, UNSUBMITTED_COLLECTION_PRICE_ERRORS]);
   return indexCollectionQuoteReceipts(rows);
 }
