@@ -146,11 +146,15 @@ try {
     assert.equal(proof.originalHash, record.originalHash);
     assert.equal(proof.originalBytes, bytes);
     assert.equal(proof.components.length, 5);
+    assert.equal(proof.components[0].stagingInterruptionObserved, true);
+    assert.ok(proof.components[0].submissionAttempts >= 2);
+    assert.equal(proof.components.filter(component => component.stagingInterruptionObserved).length, 1);
     const ids = new Set();
     let fee = 0n;
     for (const component of proof.components) {
-      const { transactionId, rewardWinston } = component;
+      const { transactionId, rewardWinston, componentId } = component;
       assert.match(transactionId, /^[A-Za-z0-9_-]{43}$/);
+      assert.match(componentId, /^[a-f0-9-]{36}$/);
       assert.ok(!ids.has(transactionId));
       ids.add(transactionId);
       fee += BigInt(rewardWinston);
@@ -160,6 +164,18 @@ try {
       assert.equal(network.status, 200);
       const publicTx = await network.json();
       assert.equal(publicTx.reward, rewardWinston);
+      assert.equal(Number(publicTx.data_size), component.sizeBytes);
+      const indexed = await until(async () => {
+        const index = await fetch('https://arweave.net/graphql', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({ query: 'query($id:String!) { transactions(first:2,tags:[{name:"Archive-Job-Id",values:[$id]}]){edges{node{id}}} }',
+            variables: { id: componentId } }),
+        });
+        const { data } = await index.json().catch(() => ({}));
+        const edges = data?.transactions?.edges;
+        return edges?.length && edges.map(edge => edge.node.id);
+      }, 'The component tag did not appear in the public transaction index.', 300_000);
+      assert.deepEqual(indexed, [transactionId], 'The public index must contain exactly one chargeable transaction per component.');
     }
     assert.ok(fee <= BigInt(batch.totalWinston));
     await page.goto(`/?intakeCollection=${record.collectionId}#collections`, { waitUntil: 'domcontentloaded' });
