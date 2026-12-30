@@ -160,24 +160,16 @@ try {
       fee += BigInt(rewardWinston);
       const status = await fetch(`https://arweave.net/tx/${transactionId}/status`, { signal: AbortSignal.timeout(30_000) });
       assert.equal(status.status, 200);
+      assert.ok((await status.json()).number_of_confirmations >= 1);
       const network = await fetch(`https://arweave.net/tx/${transactionId}`, { signal: AbortSignal.timeout(30_000) });
       assert.equal(network.status, 200);
       const publicTx = await network.json();
       assert.equal(publicTx.reward, rewardWinston);
-      assert.equal(Number(publicTx.data_size), component.sizeBytes);
-      const indexed = await until(async () => {
-        const index = await fetch('https://arweave.net/graphql', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30_000),
-          body: JSON.stringify({ query: 'query($id:String!) { transactions(first:2,tags:[{name:"Archive-Job-Id",values:[$id]}]){edges{node{id}}} }',
-            variables: { id: componentId } }),
-        });
-        const { data } = await index.json().catch(() => ({}));
-        const edges = data?.transactions?.edges;
-        return edges?.length && edges.map(edge => edge.node.id);
-      }, 'The component tag did not appear in the public transaction index.', 300_000);
-      assert.deepEqual(indexed, [transactionId], 'The public index must contain exactly one chargeable transaction per component.');
+      assert.equal(Number(publicTx.data_size), Number(component.sizeBytes));
+      assert.equal(publicTx.quantity, '0');
     }
     assert.ok(fee <= BigInt(batch.totalWinston));
+    await writeFile(join(dirname(report), 'receipt-proof.json'), JSON.stringify(proof, null, 2));
     await page.goto(`/?intakeCollection=${record.collectionId}#collections`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: record.title, exact: true }).waitFor();
     const download = async (name, action) => {
@@ -188,7 +180,23 @@ try {
     await download('test.aeterna', () => page.getByRole('button', { name: 'Download recovery kit', exact: true }).click());
     await download('aeterna-recovery.html', () => page.getByRole('link', { name: 'Download offline viewer' }).click());
     await download('test-key.txt', () => page.getByRole('button', { name: 'Save recovery key' }).click());
-    console.log(JSON.stringify({ verifiedWinston: fee.toString(), manifest: receipt.transactionId, componentIds: [...ids] }));
+
+    await Promise.all(proof.components.map(async ({ transactionId, componentId }) => {
+      await until(async () => {
+        const index = await fetch('https://arweave.net/graphql', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({ query: 'query($id:String!) { transactions(first:10,tags:[{name:"Archive-Job-Id",values:[$id]}]){edges{node{id block{height}}}} }',
+            variables: { id: componentId } }),
+        });
+        const { data } = await index.json().catch(() => ({}));
+        const edges = data?.transactions?.edges;
+        if (!edges?.length) return false;
+        const distinctIds = new Set(edges.map(edge => edge.node.id));
+        assert.deepEqual([...distinctIds], [transactionId], 'The public index must contain exactly one chargeable transaction per component.');
+        return edges.some(edge => edge.node.id === transactionId && Number.isInteger(edge.node.block?.height));
+      }, 'The component tag did not appear in the confirmed public transaction index.', 300_000, 10_000);
+    }));
+    console.log(JSON.stringify({ verifiedWinston: fee.toString(), manifest: receipt.transactionId, componentTransactionIds: [...ids] }));
   }
 } finally {
   await browser.close();
