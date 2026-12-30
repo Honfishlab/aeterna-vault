@@ -1,5 +1,22 @@
 export const collectionRouteEvent = 'aeterna:collection-route';
 
+export interface MultipartQuoteSummary {
+  originals: number;
+  parts: number;
+  manifests: number;
+  transactions: number;
+}
+
+export interface MultipartApprovalProgress {
+  originals: number;
+  parentJobId?: string;
+  parts: number;
+  manifests: number;
+  confirmedParts: number;
+  confirmedManifests: number;
+  heldComponents: number;
+}
+
 export interface SavedCollectionSummary {
   id: string;
   title: string;

@@ -4,6 +4,7 @@ import { APPROVAL_INVALID, APPROVAL_LEASE_LOST, APPROVED_FEE_EXCEEDED, ORIGINAL_
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
 import { r2Bucket, r2Modules } from './r2';
 import { deadLetter, heartbeat, notifyUser } from './notifications';
+import { multipartTrialSelected, pinnedMultipartParent, processNextMultipartArchive } from './multipartArchiveWorker';
 
 interface ArchiveJob {
   id: string;
@@ -28,8 +29,17 @@ let busy = false;
 export function startArweaveWorker() {
   if (busy) return { accepted: false, busy: true };
   busy = true;
-  void processNextArweaveJob().catch(error => console.error('Arweave worker failed', error)).finally(() => { busy = false; });
+  void dispatchArchiveWorker().catch(error => console.error('Arweave worker failed', error)).finally(() => { busy = false; });
   return { accepted: true, busy: false };
+}
+
+async function dispatchArchiveWorker() {
+  if (!multipartTrialSelected()) return processNextArweaveJob();
+  const configured = arweaveArchiveConfigured();
+  await heartbeat('arweave-worker', { configured });
+  const parent = pinnedMultipartParent();
+  if (parent && configured) return processNextMultipartArchive(parent);
+  return null;
 }
 
 async function readR2Archive(key: string) {

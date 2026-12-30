@@ -4,11 +4,12 @@ import { formatIntakeBytes } from '../lib/intakeDeviceFiles';
 const button = 'inline-flex min-h-11 items-center justify-center px-4 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5D77F] disabled:opacity-50';
 
 export function CollectionArchiveApprovalDialog({
-  amount,files,bytes,expiresAtLabel,expired,blocked,submitting,error,onClose,onApprove,
+  amount,files,bytes,multipart,expiresAtLabel,expired,blocked,submitting,error,onClose,onApprove,
 }: {
   amount: string;
   files: number;
   bytes: number;
+  multipart?: { originals: number; parts: number; manifests: number };
   expiresAtLabel: string;
   expired: boolean;
   blocked: boolean;
@@ -48,6 +49,10 @@ export function CollectionArchiveApprovalDialog({
           <dt className="text-[#D8CCE8]">Original file size</dt>
           <dd className="font-medium">{formatIntakeBytes(bytes)}</dd>
         </div>
+        {multipart && multipart.originals > 0 && <div className="flex flex-wrap gap-x-3 text-sm">
+          <dt className="text-[#D8CCE8]">Included multipart transactions</dt>
+          <dd className="font-medium">{multipart.parts.toLocaleString()} video parts · {multipart.manifests.toLocaleString()} recovery manifests</dd>
+        </div>}
         <div className="flex flex-wrap gap-x-3 text-sm">
           <dt className="text-[#D8CCE8]">Quote expires</dt>
           <dd className="font-medium">{expiresAtLabel}</dd>

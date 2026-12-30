@@ -249,6 +249,78 @@
       return plain;
     }
 
+    const componentHash = /^[a-f0-9]{64}$/;
+    const componentToken = /^[A-Za-z0-9_-]{43}$/;
+    const manifestFields = ['index', 'offset', 'plainBytes', 'sizeBytes', 'payloadHash', 'sourceHash', 'iv', 'fileKey', 'transactionId'];
+    const manifestBytes = 32768;
+
+    function multipartBodyLength(entry) {
+      const { originalBytes, parts } = entry.multipart;
+      const transactions = new Set([entry.permanent.transactionId]);
+      if (entry.size !== manifestBytes + 16 || !Number.isSafeInteger(originalBytes) || originalBytes < 1 || originalBytes > 512 * 1024 * 1024
+          || !Array.isArray(parts) || parts.length < 2 || parts.length > 64) throw new Error('An Arweave multipart receipt is incomplete.');
+      let plainOffset = 0;
+      let length = entry.size;
+      for (const [index, part] of parts.entries()) {
+        if (part?.index !== index || part.offset !== plainOffset || !Number.isSafeInteger(part.plainBytes) || part.plainBytes < 1
+            || part.sizeBytes !== part.plainBytes + 16 || part.sizeBytes > 32 * 1024 * 1024
+            || !componentHash.test(part.sourceHash) || !componentHash.test(part.payloadHash) || !componentToken.test(part.fileKey)
+            || !componentToken.test(part.transactionId) || !/^[A-Za-z0-9+/]{16}$/.test(part.iv) || transactions.has(part.transactionId)) {
+          throw new Error('An Arweave multipart receipt is incomplete.');
+        }
+        transactions.add(part.transactionId);
+        plainOffset += part.plainBytes;
+        length += part.sizeBytes;
+      }
+      if (plainOffset !== originalBytes) throw new Error('The multipart archive length does not match its receipt.');
+      return length;
+    }
+
+    async function readPart(collection, start, size, receipt, iv) {
+      const cipher = collection.network
+        ? await arweaveBytes({ size, permanent: receipt })
+        : await collection.archive.slice(start, start + size).arrayBuffer();
+      if (cipher.byteLength !== size || (!collection.network && await digest(cipher) !== receipt.payloadHash)) {
+        throw new Error('Archive receipt mismatch.');
+      }
+      const raw = Uint8Array.from(atob(receipt.fileKey.replace(/-/g, '+').replace(/_/g, '/') + '='), c => c.charCodeAt(0));
+      try {
+        const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+        return await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);
+      } finally { raw.fill(0); }
+    }
+
+    async function verifiedBlob(collection, file, type) {
+      const { entry } = file;
+      if (!entry.multipart) return new Blob([await verifiedBytes(collection, file)], { type });
+      const { originalBytes, parts } = entry.multipart;
+      const manifest = await readPart(collection, file.start, entry.size, entry.permanent, Uint8Array.from(entry.iv));
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(manifest);
+        const end = text.lastIndexOf('}') + 1;
+        const actual = manifest.byteLength === manifestBytes && end > 0 && /^ *$/.test(text.slice(end)) ? JSON.parse(text.slice(0, end)) : null;
+        if (actual?.version !== 'aeterna-multipart-v1' || actual.originalBytes !== originalBytes || actual.originalHash !== entry.hash
+            || !Array.isArray(actual.parts) || actual.parts.length !== parts.length
+            || !parts.every((part, index) => manifestFields.every(field => actual.parts[index]?.[field] === part[field]))) {
+          throw new Error('The Arweave manifest did not match the multipart archive receipt.');
+        }
+      } finally { new Uint8Array(manifest).fill(0); }
+      const chunks = [];
+      let position = file.start + entry.size;
+      for (const part of parts) {
+        const bytes = await readPart(collection, position, part.sizeBytes, part, Uint8Array.from(atob(part.iv), c => c.charCodeAt(0)));
+        try {
+          if (bytes.byteLength !== part.plainBytes || await digest(bytes) !== part.sourceHash) throw new Error('Multipart content hash mismatch.');
+          chunks.push(new Blob([bytes]));
+        } finally { new Uint8Array(bytes).fill(0); }
+        position += part.sizeBytes;
+      }
+      if (!collection.network && position !== file.end) throw new Error('The multipart body size does not match its receipt.');
+      const blob = new Blob(chunks, { type });
+      if (blob.size !== originalBytes) throw new Error('Multipart file size mismatch.');
+      return blob;
+    }
+
     async function thumbnail(blob) {
       const source = URL.createObjectURL(blob);
       try {
@@ -273,9 +345,9 @@
     async function loadThumbnail({ collection, file, media, type, caption }) {
       if (!media.isConnected) return;
       try {
-        const plain = await verifiedBytes(collection, file);
+        const plain = await verifiedBlob(collection, file, type);
         if (!media.isConnected) return;
-        const reduced = await thumbnail(new Blob([plain], { type }));
+        const reduced = await thumbnail(plain);
         if (!media.isConnected) return;
         const image = new Image();
         image.alt = caption || file.entry.name;
@@ -317,7 +389,7 @@
       previewPhoto.textContent = 'Verifying and opening…';
       dialog.showModal();
       try {
-        const plain = await verifiedBytes(collection, file);
+        const plain = await verifiedBlob(collection, file, type);
         if (!dialog.open || request !== previewRequest) return;
         const isVideo = type.startsWith('video/');
         const media = isVideo ? document.createElement('video') : new Image();
@@ -328,7 +400,7 @@
           media.style.width = '100%';
           media.style.maxHeight = '65vh';
         } else media.alt = caption || file.entry.name;
-        previewUrl = URL.createObjectURL(new Blob([plain], { type }));
+        previewUrl = URL.createObjectURL(plain);
         media.src = previewUrl;
         media.addEventListener('error', () => { if (media.isConnected) previewPhoto.textContent = 'Preview unavailable. You can still recover the verified original.'; });
         previewPhoto.replaceChildren(media);
@@ -389,9 +461,9 @@
         recover.disabled = true;
         result.textContent = 'Verifying file…';
         try {
-          const plain = await verifiedBytes(collection, file);
+          const plain = await verifiedBlob(collection, file, 'application/octet-stream');
           if (!row.isConnected) return;
-          const url = URL.createObjectURL(new Blob([plain], { type: 'application/octet-stream' }));
+          const url = URL.createObjectURL(plain);
           const link = document.createElement('a');
           link.href = url;
           link.download = entry.name;
@@ -595,7 +667,8 @@
         const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), byte => parseInt(byte, 16)), 'AES-GCM', false, ['decrypt']);
         const header = await archive.slice(0, 24).arrayBuffer();
         const format = decoder.decode(header.slice(0, 8));
-        const permanent = format === 'AETERNA2';
+        const multipartFormat = format === 'AETERNA3';
+        const permanent = format === 'AETERNA2' || multipartFormat;
         if (header.byteLength !== 24 || (!permanent && format !== 'AETERNA1')) throw new Error('This file is not an encrypted Aeterna archive. Choose your saved recovery kit.');
         const indexSize = new DataView(header).getUint32(20);
         if (indexSize < 16 || indexSize > (permanent ? 32 : 8) * 1024 * 1024 || indexSize + 24 > archive.size) throw new Error('The archive index is damaged.');
@@ -607,14 +680,19 @@
         if (!Array.isArray(index.files) || index.files.length > (permanent ? 25000 : 500)) throw new Error('The archive index is damaged.');
         const entries = index.files.map(entry => {
           const start = offset;
-          if (typeof entry?.name !== 'string' || !Number.isSafeInteger(entry.size) || entry.size < 16 || (!network && start + entry.size > archive.size)) throw new Error('A file is missing or damaged.');
+          if (typeof entry?.name !== 'string' || !Number.isSafeInteger(entry.size) || entry.size < 16) throw new Error('A file is missing or damaged.');
           if (permanent && (entry.size < 17 || entry.size > 104857600 || !/^[A-Za-z0-9_-]{43}$/.test(entry.permanent?.transactionId || '') ||
             !/^[A-Za-z0-9_-]{43}$/.test(entry.permanent?.fileKey || '') || !/^[a-f0-9]{64}$/.test(entry.permanent?.payloadHash || '') ||
             !/^[a-f0-9]{64}$/.test(entry.hash || '') || !Array.isArray(entry.iv) || entry.iv.length !== 12 ||
             !entry.iv.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) {
             throw new Error('An Arweave receipt is missing or damaged.');
           }
-          if (!network) offset += entry.size;
+          if ('multipart' in entry && (!multipartFormat || !entry.multipart || typeof entry.multipart !== 'object')) {
+            throw new Error('This recovery kit has an unsupported multipart format.');
+          }
+          const length = entry.multipart ? multipartBodyLength(entry) : entry.size;
+          if (!network && start + length > archive.size) throw new Error('A file is missing or damaged.');
+          if (!network) offset += length;
           return { entry, start, end: offset };
         });
         if (offset !== archive.size) throw new Error('The archive size does not match the index.');

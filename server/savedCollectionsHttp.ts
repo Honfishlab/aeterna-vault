@@ -1,11 +1,12 @@
 import type { SavedCollectionItem, SavedCollectionSummary } from '../src/lib/savedCollections';
 import { authenticatedUser } from './auth';
 import {
-  approveCollectionArchive, canApproveCollectionArchive, collectionArchiveApprovalStatus, CollectionApprovalError,
+  approveCollectionArchive, canApproveCollectionArchive, canApproveMultipartCollectionArchive, collectionArchiveApprovalStatus, CollectionApprovalError,
   collectionClaimHashes, saveCollectionArchiveQuote, type ApprovedQuoteItem,
 } from './collectionArchiveApproval';
 import { configuredQuoteFeeCap, planCollectionQuote, liveQuotePriceLookup, QuotePriceError, type QuoteFile } from './collectionQuote';
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
+import { configuredMultipartFeeCap, multipartVideo } from './multipartPlan';
 import { permanentDelivery } from './permanentDelivery';
 import { query, withTransaction } from './db';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
@@ -60,7 +61,7 @@ async function list(owner: string, url: URL) {
 
 type ItemRow = Omit<SavedCollectionItem,'mediaUrl'|'thumbnailUrl'> & { available:boolean; thumbnail:boolean };
 
-type QuoteRow = {id:string;mediaId:string|null;sourceHash:string;path:string;size:number;available:boolean};
+type QuoteRow = {id:string;mediaId:string|null;sourceHash:string;path:string;size:number;available:boolean;mimeType:string;mediaType:string|null};
 const QUOTE_PRIORITY: Record<QuoteFile['status'],number> = {
   alreadyPreserved:5,inProgress:4,needsReview:3,eligible:2,unavailable:1,tooLarge:0,duplicates:0,
 };
@@ -77,7 +78,7 @@ async function collectionQuote(request: Request,user: {id:string;email:string;ro
   const [rows,receipts,claimed] = await Promise.all([
     query<QuoteRow>(
       'SELECT i.id,i.media_id AS "mediaId",i.source_hash AS "sourceHash",i.path,i.size::float8 AS size,'
-        + '(m.id IS NOT NULL AND m.size_bytes=i.size) AS available'
+        + '(m.id IS NOT NULL AND m.size_bytes=i.size) AS available,i.mime_type AS "mimeType",m.content_type AS "mediaType"'
         + ' FROM archivist_saved_collection_items i JOIN archivist_saved_collections c ON c.id=i.collection_id'
         + ' LEFT JOIN media_objects m ON m.id=i.media_id AND ' + visibleMedia
         + " WHERE i.collection_id=$1 AND c.user_id=$2 AND c.state='complete' AND i.copied",
@@ -93,17 +94,20 @@ async function collectionQuote(request: Request,user: {id:string;email:string;ro
     const key = digest ? digest + ':' + row.size : row.id;
     const receipt = classifyCollectionQuoteReceipt(receipts,{...row,sourceHash:digest});
     const status = receipt === 'preserved' ? 'alreadyPreserved'
-      : receipt === 'inProgress' || (digest && claimed.has(digest)) ? 'inProgress'
       : receipt === 'receiptReview' ? 'needsReview'
+      : receipt === 'inProgress' || (digest && claimed.has(digest)) ? 'inProgress'
       : !row.available ? 'unavailable' : !digest ? 'needsReview' : 'eligible';
     const prior = unique.get(key);
     if (prior) duplicates++;
     if (!prior || QUOTE_PRIORITY[status] > QUOTE_PRIORITY[prior.status]) {
-      unique.set(key,{...row,status});
+      const contentType = multipartVideo(row.mimeType) && multipartVideo(row.mediaType) ? row.mimeType : undefined;
+      unique.set(key,{...row,status,contentType});
     }
   }
   const signal = AbortSignal.any([request.signal,AbortSignal.timeout(18_000)]);
-  const {quote,maximumFeeBySize} = await planCollectionQuote([...unique.values()],liveQuotePriceLookup(signal),configuredQuoteFeeCap());
+  const multipartCap = canApproveMultipartCollectionArchive(user.email,user.role) ? configuredMultipartFeeCap() : undefined;
+  const {quote,maximumFeeBySize,multipartBySize} = await planCollectionQuote([...unique.values()],liveQuotePriceLookup(signal),
+    configuredQuoteFeeCap(),multipartCap);
   quote.counts.duplicates = duplicates;
   const [latest] = await query(
     "SELECT 1 FROM archivist_saved_collections WHERE id=$1 AND user_id=$2 AND state='complete'",[id,owner],
@@ -114,9 +118,13 @@ async function collectionQuote(request: Request,user: {id:string;email:string;ro
     && (!process.env.ARWEAVE_COLLECTION_APPROVAL_TEST_EMAIL?.trim() || quote.counts.eligible === 1)) {
     const eligible: ApprovedQuoteItem[] = [];
     for (const original of unique.values()) {
+      if (original.status !== 'eligible' || !original.mediaId) continue;
+      const source = {id:original.id,mediaId:original.mediaId,sourceHash:original.sourceHash.toLowerCase(),size:original.size};
       const fee = maximumFeeBySize.get(original.size);
-      if (original.status === 'eligible' && original.mediaId && fee) {
-        eligible.push({id:original.id,mediaId:original.mediaId,sourceHash:original.sourceHash.toLowerCase(),size:original.size,fee:fee.toString()});
+      const multipart = multipartVideo(original.contentType) ? multipartBySize.get(original.size) : undefined;
+      if (fee) eligible.push({...source,fee:fee.toString()});
+      else if (multipart) {
+        eligible.push({...source,fee:multipart.fee.toString(),archiveKind:'multipart',components:multipart.components});
       }
     }
     if (eligible.length === quote.counts.eligible) {
@@ -291,7 +299,12 @@ export async function PATCH(request: Request) {
         SELECT 1 FROM archivist_collection_archive_approvals b JOIN archivist_collection_archive_items i ON i.batch_id=b.id
         LEFT JOIN arweave_storage_jobs a ON a.id=i.job_id AND a.user_id=i.user_id
         WHERE b.collection_id=$1 AND b.user_id=$2
-          AND (i.state IN ('reserved','preparing') OR a.status IN ('queued','staging','uploading','submitted')) LIMIT 1
+          AND (i.state IN ('reserved','preparing') OR a.status IN ('queued','staging','uploading','submitted')
+            OR (i.archive_kind='multipart' AND i.state='queued')
+            OR (i.archive_kind='multipart' AND i.state IN ('held','failed') AND EXISTS (
+              SELECT 1 FROM archivist_multipart_parts p WHERE p.parent_job_id=i.job_id
+                AND (p.signed_transaction IS NOT NULL OR p.transaction_id IS NOT NULL)
+            ))) LIMIT 1
       `,[path.id,user.id]);
       if (pending) throw new CollectionApprovalError('Wait for permanent storage to finish before deleting this collection.');
       const [deleted] = await q<{state:string}>(
