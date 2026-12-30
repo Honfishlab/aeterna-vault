@@ -11,6 +11,7 @@ type Receipt = {
   payloadHash: string;
   sizeBytes: number;
   exportable: boolean;
+  multipart?: { parts: number; sourceBytes: number } | null;
 };
 
 type Delivery = {
@@ -40,7 +41,8 @@ function isReceipt(value: unknown): value is Receipt {
     && typeof item.title === 'string' && typeof item.transactionId === 'string' && /^[A-Za-z0-9_-]{43}$/.test(item.transactionId)
     && typeof item.payloadHash === 'string' && sha256.test(item.payloadHash) && count(item.sizeBytes) && item.sizeBytes > 0
     && (item.confirmedAt === null || (typeof item.confirmedAt === 'string' && Number.isFinite(Date.parse(item.confirmedAt))))
-    && typeof item.exportable === 'boolean';
+    && typeof item.exportable === 'boolean'
+    && (!item.multipart || (count(item.multipart.parts) && item.multipart.parts > 0 && count(item.multipart.sourceBytes)));
 }
 
 function isDelivery(value: unknown): value is Delivery {
@@ -61,10 +63,10 @@ function saveFile(blob: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function ReceiptCard({ receipt }: { receipt: Receipt }) {
+function ReceiptCard({ receipt, deliveryApi }: { receipt: Receipt; deliveryApi: string }) {
   const request = useRef<AbortController | null>(null);
   const [status, setStatus] = useState<'idle' | 'checking' | 'verified' | 'failed'>('idle');
-  const archiveApi = '/api/arweave/archive/';
+  const archiveApi = receipt.multipart ? deliveryApi + '/' : '/api/arweave/archive/';
   useEffect(() => () => request.current?.abort(), []);
 
   async function verify() {
@@ -92,18 +94,22 @@ function ReceiptCard({ receipt }: { receipt: Receipt }) {
     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#D8CCE8]">
       <span className="inline-flex items-center gap-1.5 text-[#F5D77F]"><CheckCircle2 size={14} aria-hidden="true" /> Confirmed</span>
       {receipt.confirmedAt && <time dateTime={receipt.confirmedAt}>{dateFormat.format(new Date(receipt.confirmedAt))}</time>}
-      <span>{formatIntakeBytes(receipt.sizeBytes)}</span>
+      {receipt.multipart
+        ? <span>{formatIntakeBytes(receipt.multipart.sourceBytes)} · {receipt.multipart.parts.toLocaleString()} video parts</span>
+        : <span>{formatIntakeBytes(receipt.sizeBytes)}</span>}
       {!receipt.exportable && <span>Unavailable for offline kit</span>}
     </div>
-    <p className="mt-3 text-xs text-[#D8CCE8]">Arweave transaction <code className="block break-all text-[#F7E8CC]">{receipt.transactionId}</code></p>
+    <p className="mt-3 text-xs text-[#D8CCE8]">{receipt.multipart ? 'Arweave manifest transaction' : 'Arweave transaction'}
+      <code className="block break-all text-[#F7E8CC]">{receipt.transactionId}</code></p>
     <div className="mt-3 flex flex-wrap gap-2">
       <a href={archiveApi + 'receipt/' + encodeURIComponent(receipt.jobId)} download className={control}><Download size={15} aria-hidden="true" /> Download receipt</a>
       <button type="button" className={control} disabled={status === 'checking'} onClick={() => void verify()}>
-        {status === 'checking' ? 'Verifying…' : 'Verify encrypted copy'}
+        {status === 'checking' ? 'Verifying…' : receipt.multipart ? 'Verify manifest' : 'Verify encrypted copy'}
       </button>
     </div>
-    {status === 'verified' && <p role="status" className="mt-2 text-sm text-[#FFF2A8]">Both gateways matched the encrypted file’s receipt.</p>}
-    {status === 'failed' && <p role="status" className="mt-2 text-sm text-rose-200">The encrypted file couldn’t be verified on both gateways. Try again later.</p>}
+    {status === 'verified' && <p role="status" className="mt-2 text-sm text-[#FFF2A8]">{receipt.multipart
+      ? 'Both gateways matched the manifest receipt.' : 'Both gateways matched the encrypted file’s receipt.'}</p>}
+    {status === 'failed' && <p role="status" className="mt-2 text-sm text-rose-200">This receipt couldn’t be verified on both gateways. Try again later.</p>}
   </div>;
 }
 
@@ -118,11 +124,12 @@ export function PermanentDelivery({ collectionId, title }: { collectionId: strin
   const [kit, setKit] = useState<{ key: string; recoveryFile: Blob }>();
   const [kitError, setKitError] = useState('');
   const [keyNotice, setKeyNotice] = useState('');
+  const deliveryApi = '/api/archivist/saved-collections/' + encodeURIComponent(collectionId) + '/permanent-delivery';
 
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ offset: String(offset), limit: String(pageSize) });
-    const url = '/api/archivist/saved-collections/' + encodeURIComponent(collectionId) + '/permanent-delivery?' + params;
+    const url = deliveryApi + '?' + params;
     setReadError(false);
     setLoading(true);
     void fetch(url, { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal })
@@ -135,7 +142,7 @@ export function PermanentDelivery({ collectionId, title }: { collectionId: strin
       .catch(() => { if (!controller.signal.aborted) setReadError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [collectionId, offset, attempt]);
+  }, [deliveryApi, offset, attempt]);
 
   useEffect(() => () => {
     const active = kitRequest.current;
@@ -236,7 +243,8 @@ export function PermanentDelivery({ collectionId, title }: { collectionId: strin
       </div>
       <div aria-labelledby="delivery-receipts-title" aria-busy={loading}>
         <h4 id="delivery-receipts-title" className="mb-3 font-semibold text-[#FFF2CF]">Verified Arweave receipts</h4>
-        {delivery.receipts.length ? <ul className="grid gap-3 lg:grid-cols-2">{delivery.receipts.map((receipt, index) => <li key={receipt.jobId + '-' + index}><ReceiptCard receipt={receipt} /></li>)}</ul>
+        {delivery.receipts.length ? <ul className="grid gap-3 lg:grid-cols-2">{delivery.receipts.map((receipt, index) =>
+          <li key={receipt.jobId + '-' + index}><ReceiptCard receipt={receipt} deliveryApi={deliveryApi} /></li>)}</ul>
           : !loading && <p className="text-sm text-[#D8CCE8]">No verified receipts are available for this collection yet.</p>}
         {delivery.confirmed > delivery.limit && <nav aria-label="Arweave receipt pages" className="mt-4 flex flex-wrap items-center gap-3">
           <button type="button" className={control} disabled={loading || delivery.offset === 0} onClick={() => setOffset(Math.max(0, delivery.offset - delivery.limit))}>

@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import {
   estimateCollectionQuote,
   liveQuotePriceLookup,
+  planCollectionQuote,
   QuotePriceError,
   type QuoteFile,
 } from '../../server/collectionQuote.ts';
+import { multipartLayout, MULTIPART_MANIFEST_ENCRYPTED_BYTES, MULTIPART_MAX_ENCRYPTED_PART_BYTES } from '../../server/multipartPlan.ts';
 
 const eligible = (size: number): QuoteFile => ({size,status:'eligible'});
 const WINSTON_PER_AR = 1_000_000_000_000n;
@@ -59,6 +61,41 @@ test('holds confirmed, in-progress, uncertain, duplicate and unsupported files w
     unavailable:3,
     overFeeCap:0,
   });
+});
+
+test('quotes one logical multipart video with every part and its recovery manifest', async () => {
+  const size = 101 * 1024 * 1024;
+  const calls: number[] = [];
+  const {quote,multipartBySize} = await planCollectionQuote([
+    {size,status:'eligible',contentType:'video/mp4'},
+    {size,status:'eligible',contentType:'application/pdf'},
+  ],async bytes => { calls.push(bytes); return 7n; },9n,35n);
+  const layout = multipartLayout(size)!;
+  assert.equal(layout.length,5);
+  assert.deepEqual(new Set(calls),new Set(layout.map(part => part.encryptedBytes)));
+  assert.equal(layout[0].encryptedBytes,MULTIPART_MAX_ENCRYPTED_PART_BYTES);
+  assert.equal(layout.at(-1)?.encryptedBytes,MULTIPART_MANIFEST_ENCRYPTED_BYTES);
+  assert.equal(layout.at(-1)?.byteOffset,size);
+  assert.equal(quote.totalWinston,'35');
+  assert.equal(quote.counts.eligible,1);
+  assert.equal(quote.counts.tooLarge,1);
+  assert.equal(quote.eligibleBytes,size);
+  assert.deepEqual(quote.multipart,{originals:1,parts:4,manifests:1,transactions:5});
+  assert.deepEqual(multipartBySize.get(size)?.components,layout.map(part => ({...part,fee:'7'})));
+});
+
+test('holds the entire multipart original on any transaction cap or logical maximum', async () => {
+  const video: QuoteFile = {size:101*1024*1024,status:'eligible',contentType:'video/mp4'};
+  const unsafe = await planCollectionQuote([video],async bytes => bytes === MULTIPART_MANIFEST_ENCRYPTED_BYTES ? 8n : 7n,7n,100n);
+  const short = await planCollectionQuote([video],async () => 7n,9n,34n);
+  for (const report of [unsafe,short]) {
+    assert.equal(report.quote.totalWinston,'0');
+    assert.equal(report.quote.counts.overFeeCap,1);
+    assert.equal(report.quote.multipart,undefined);
+    assert.equal(report.multipartBySize.size,0);
+  }
+  const disabled = await planCollectionQuote([video],async () => assert.fail('Unexpected pricing without the multipart gate'),9n);
+  assert.equal(disabled.quote.counts.tooLarge,1);
 });
 
 test('respects the current direct-upload limit and counts every item above the fee cap', async () => {

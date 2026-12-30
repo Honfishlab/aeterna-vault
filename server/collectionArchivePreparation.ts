@@ -5,6 +5,7 @@ import { query, withTransaction } from './db';
 import { ARCHIVE_GCM_TAG_BYTES } from './collectionQuote';
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
 import { managedRecoveryAvailable, protectArchiveKey } from './managedArchiveRecovery';
+import { multipartTrialSelected, pinnedMultipartParent, tickMultipartPreparation } from './multipartArchiveWorker';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
 
 class SourceUnavailable extends Error {}
@@ -29,7 +30,7 @@ async function claimReservedItem() {
     WITH candidate AS (
       SELECT i.batch_id,i.saved_item_id FROM archivist_collection_archive_items i
       JOIN archivist_collection_archive_approvals b ON b.id=i.batch_id AND b.user_id=i.user_id
-      WHERE b.state='approved' AND i.state IN ('reserved','preparing') AND i.next_attempt_at<=now()
+      WHERE b.state='approved' AND i.archive_kind='direct' AND i.state IN ('reserved','preparing') AND i.next_attempt_at<=now()
       ORDER BY i.next_attempt_at,i.job_id LIMIT 1 FOR UPDATE OF i SKIP LOCKED
     )
     UPDATE archivist_collection_archive_items i
@@ -173,6 +174,10 @@ async function prepare(item: ReservedItem) {
 
 export async function tickCollectionArchivePreparation() {
   if (process.env.ARWEAVE_COLLECTION_APPROVAL_ENABLED !== 'true' || !managedRecoveryAvailable() || !r2Configured()) return false;
+  if (multipartTrialSelected()) {
+    const parent = pinnedMultipartParent();
+    return parent ? tickMultipartPreparation(parent) : false;
+  }
   const item = await claimReservedItem();
   if (!item) return false;
   try {

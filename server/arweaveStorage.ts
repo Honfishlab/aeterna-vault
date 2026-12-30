@@ -90,7 +90,7 @@ export async function signEncryptedArchive(input: { data: Uint8Array; jobId: str
   return signed;
 }
 
-export async function submitSignedArchive(signed: SignedArchive, data: Uint8Array) {
+export async function submitSignedArchive(signed: SignedArchive, data: Uint8Array, beforeChunk?: () => void) {
   enforceArchiveFee(signed.reward);
   if (signed.target || signed.quantity !== '0' || Number(signed.data_size) !== data.byteLength) throw new Error('ARWEAVE_CHECKPOINT_INVALID');
   const api = await client();
@@ -104,6 +104,7 @@ export async function submitSignedArchive(signed: SignedArchive, data: Uint8Arra
   if (accepted && fresh.totalChunks <= 1) return;
   const uploader = accepted ? await api.transactions.getUploader({ ...fresh.toJSON(), txPosted: true }, data) : fresh;
   while (!uploader.isComplete) {
+    beforeChunk?.();
     await uploader.uploadChunk();
     if (uploader.lastResponseError) throw new Error('ARWEAVE_CHUNK_UPLOAD_FAILED');
   }
