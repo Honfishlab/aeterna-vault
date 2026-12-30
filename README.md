@@ -4,6 +4,8 @@ Aeterna Vault is a standalone Vinext/React application with a PostgreSQL-backed 
 
 Production: https://aeterna-vault-zawj.onrender.com
 
+See the [individual permanence pilot](docs/individual-permanence-pilot.md) for the customer workflow, recovery deliverables, and launch checks.
+
 ## Quality checks
 
 Pull requests and pushes to `main` run TypeScript validation, authentication

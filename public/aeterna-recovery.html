@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; connect-src https://arweave.net https://ardrive.net">
   <title>Aeterna Family Recovery</title>
   <style>
     * { box-sizing: border-box; }
@@ -61,7 +61,7 @@
 <body>
   <main>
     <h1>Aeterna Family Recovery</h1>
-    <p id="intro">Open your encrypted archive with its recovery key. Your browser reads both on this device, and recovery works offline.</p>
+    <p id="intro">Open your encrypted archive with its recovery key. A full recovery kit opens offline. A smaller Arweave recovery file needs internet to retrieve the permanent copies.</p>
     <form novalidate>
       <section class="archives" aria-labelledby="archives-heading">
         <h2 id="archives-heading">Choose an archive</h2>
@@ -154,12 +154,98 @@
       return Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
     }
 
-    async function verifiedBytes(collection, { entry, start, end }) {
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) },
-        collection.key, await collection.archive.slice(start, end).arrayBuffer());
-      const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', plain)),
+    async function digest(bytes) {
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
         byte => byte.toString(16).padStart(2, '0')).join('');
-      if (actual !== entry.hash) throw new Error('Hash mismatch.');
+    }
+
+    async function readExact(response, bytes, signal) {
+      if (!response.body) throw new Error('This gateway returned no file.');
+      const reader = response.body.getReader();
+      let offset = 0;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const { done, value } = await reader.read();
+          signal.throwIfAborted();
+          if (done) break;
+          if (offset + value.byteLength > bytes.length) throw new Error('The encrypted file is larger than its receipt.');
+          bytes.set(value, offset);
+          offset += value.byteLength;
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      if (offset !== bytes.length) throw new Error('The encrypted file is incomplete.');
+    }
+
+    async function arweaveBytes(entry) {
+      const id = entry.permanent.transactionId;
+      const urls = ['https://arweave.net/raw/' + id, 'https://ardrive.net/' + id];
+      const request = (url, signal, headers) => fetch(url, {
+        signal, headers, credentials: 'omit', referrerPolicy: 'no-referrer',
+      });
+      const result = new Uint8Array(entry.size);
+      if (result.length > 8 * 1024 * 1024) {
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+        const blockSize = 2 * 1024 * 1024;
+        let offset = 0;
+        async function ranges() {
+          while (offset < result.length) {
+            const start = offset;
+            offset += blockSize;
+            const end = Math.min(start + blockSize, result.length) - 1;
+            const bytes = result.subarray(start, end + 1);
+            let matched = false;
+            for (const url of urls) {
+              signal.throwIfAborted();
+              const rangeSignal = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
+              try {
+                const response = await request(url, rangeSignal, { Range: 'bytes=' + start + '-' + end });
+                if (response.status !== 206 ||
+                  response.headers.get('content-range')?.toLowerCase() !== 'bytes ' + start + '-' + end + '/' + result.length) {
+                  await response.body?.cancel().catch(() => {});
+                  continue;
+                }
+                await readExact(response, bytes, rangeSignal);
+                matched = true;
+                break;
+              } catch { signal.throwIfAborted(); }
+            }
+            if (!matched) throw new Error('This gateway could not serve an encrypted range.');
+          }
+        }
+        try {
+          await Promise.all(Array.from({ length: 4 }, ranges));
+          if (await digest(result) === entry.permanent.payloadHash) return result;
+        } catch { /* Retry with an intact complete response. */ }
+        finally { controller.abort(); }
+      }
+      for (const url of urls) {
+        const signal = AbortSignal.timeout(90000);
+        try {
+          const response = await request(url, signal);
+          if (response.status !== 200) {
+            await response.body?.cancel().catch(() => {});
+            continue;
+          }
+          await readExact(response, result, signal);
+          if (await digest(result) === entry.permanent.payloadHash) return result;
+        } catch { /* Try the other gateway. */ }
+      }
+      throw new Error('Arweave did not return the bytes in the receipt.');
+    }
+
+    async function verifiedBytes(collection, { entry, start, end }) {
+      const cipher = collection.network ? await arweaveBytes(entry) : await collection.archive.slice(start, end).arrayBuffer();
+      let key = collection.key;
+      if (collection.permanent) {
+        if (!collection.network && await digest(cipher) !== entry.permanent.payloadHash) throw new Error('Archive receipt mismatch.');
+        const raw = Uint8Array.from(atob(entry.permanent.fileKey.replace(/-/g, '+').replace(/_/g, '/') + '='), c => c.charCodeAt(0));
+        try { key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']); }
+        finally { raw.fill(0); }
+      }
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(entry.iv) }, key, cipher);
+      if (await digest(plain) !== entry.hash) throw new Error('Hash mismatch.');
       return plain;
     }
 
@@ -228,19 +314,26 @@
       const request = ++previewRequest;
       get('preview-title').textContent = file.entry.name;
       get('preview-caption').textContent = caption;
-      previewPhoto.textContent = 'Opening photo…';
+      previewPhoto.textContent = 'Verifying and opening…';
       dialog.showModal();
       try {
         const plain = await verifiedBytes(collection, file);
         if (!dialog.open || request !== previewRequest) return;
-        const image = new Image();
-        image.alt = caption || file.entry.name;
+        const isVideo = type.startsWith('video/');
+        const media = isVideo ? document.createElement('video') : new Image();
+        if (isVideo) {
+          media.controls = true;
+          media.playsInline = true;
+          media.setAttribute('aria-label', file.entry.name);
+          media.style.width = '100%';
+          media.style.maxHeight = '65vh';
+        } else media.alt = caption || file.entry.name;
         previewUrl = URL.createObjectURL(new Blob([plain], { type }));
-        image.src = previewUrl;
-        image.addEventListener('error', () => { if (image.isConnected) previewPhoto.textContent = 'Preview unavailable.'; });
-        previewPhoto.replaceChildren(image);
+        media.src = previewUrl;
+        media.addEventListener('error', () => { if (media.isConnected) previewPhoto.textContent = 'Preview unavailable. You can still recover the verified original.'; });
+        previewPhoto.replaceChildren(media);
       } catch {
-        if (dialog.open && request === previewRequest) previewPhoto.textContent = 'Could not verify this photo.';
+        if (dialog.open && request === previewRequest) previewPhoto.textContent = 'Could not verify this file.';
       }
     }
 
@@ -256,7 +349,9 @@
 
     function archiveTile(collection, file) {
       const { entry } = file;
-      const type = imageType(entry);
+      const photo = imageType(entry);
+      const video = collection.permanent && /^video\/(mp4|quicktime|webm|ogg)$/.test(entry.type) ? entry.type : undefined;
+      const type = photo || video;
       const caption = entry.caption || '';
       const row = document.createElement('article');
       row.className = 'tile';
@@ -264,11 +359,12 @@
       media.className = 'tile-media';
       if (type) {
         media.type = 'button';
-        media.disabled = true;
-        media.textContent = 'Preparing photo…';
-        media.setAttribute('aria-label', `View photo ${entry.name}`);
+        const prepareThumbnail = photo && !collection.network;
+        media.disabled = Boolean(prepareThumbnail);
+        media.textContent = prepareThumbnail ? 'Preparing photo…' : video ? 'Open video' : 'Open photo';
+        media.setAttribute('aria-label', (video ? 'Open video ' : 'View photo ') + entry.name);
         media.addEventListener('click', () => previewFile(collection, file, type, caption));
-        thumbnailJobs.push({ collection, file, media, type, caption });
+        if (prepareThumbnail) thumbnailJobs.push({ collection, file, media, type, caption });
       } else {
         const format = document.createElement('span');
         format.className = 'file-type';
@@ -284,7 +380,7 @@
       const group = entry.group === 'Date to review' ? '' : entry.group;
       details.textContent = (entry.binder
         ? [entry.name, entry.binder.category, entry.binder.renewalDate && `Renewal or expiry ${entry.binder.renewalDate}`]
-        : [label.textContent !== entry.name && entry.name, group]).filter(Boolean).join(' · ');
+        : [label.textContent !== entry.name && entry.name, group, collection.permanent && entry.date]).filter(Boolean).join(' · ');
       const recover = document.createElement('button');
       recover.textContent = 'Verify and recover';
       const result = document.createElement('span');
@@ -310,6 +406,14 @@
       });
       body.append(label);
       if (details.textContent) body.append(details);
+      if (collection.permanent) {
+        const proof = document.createElement('a');
+        proof.href = 'https://viewblock.io/arweave/tx/' + entry.permanent.transactionId;
+        proof.target = '_blank';
+        proof.rel = 'noreferrer noopener';
+        proof.textContent = 'View Arweave receipt';
+        body.append(proof);
+      }
       body.append(recover, result);
       row.append(media, body);
       return row;
@@ -490,23 +594,33 @@
         if (!window.crypto?.subtle) throw new Error('Open this viewer in a current browser with Web Crypto support.');
         const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), byte => parseInt(byte, 16)), 'AES-GCM', false, ['decrypt']);
         const header = await archive.slice(0, 24).arrayBuffer();
-        if (header.byteLength !== 24 || decoder.decode(header.slice(0, 8)) !== 'AETERNA1') throw new Error('This file is not an encrypted Aeterna archive. Choose the file saved by Download encrypted archive.');
+        const format = decoder.decode(header.slice(0, 8));
+        const permanent = format === 'AETERNA2';
+        if (header.byteLength !== 24 || (!permanent && format !== 'AETERNA1')) throw new Error('This file is not an encrypted Aeterna archive. Choose your saved recovery kit.');
         const indexSize = new DataView(header).getUint32(20);
-        if (indexSize < 16 || indexSize > 8 * 1024 * 1024 || indexSize + 24 > archive.size) throw new Error('The archive index is damaged.');
+        if (indexSize < 16 || indexSize > (permanent ? 32 : 8) * 1024 * 1024 || indexSize + 24 > archive.size) throw new Error('The archive index is damaged.');
         const rawIndex = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: header.slice(8, 20) }, key, await archive.slice(24, 24 + indexSize).arrayBuffer());
         const index = JSON.parse(decoder.decode(rawIndex));
+        const network = permanent && index.mode === 'arweave';
+        if (permanent && !network && index.mode !== 'offline') throw new Error('This recovery kit has an unsupported format.');
         let offset = 24 + indexSize;
-        if (!Array.isArray(index.files) || index.files.length > 500) throw new Error('The archive index is damaged.');
+        if (!Array.isArray(index.files) || index.files.length > (permanent ? 25000 : 500)) throw new Error('The archive index is damaged.');
         const entries = index.files.map(entry => {
           const start = offset;
-          if (typeof entry?.name !== 'string' || !Number.isSafeInteger(entry.size) || entry.size < 16 || start + entry.size > archive.size) throw new Error('A file is missing or damaged.');
-          offset += entry.size;
+          if (typeof entry?.name !== 'string' || !Number.isSafeInteger(entry.size) || entry.size < 16 || (!network && start + entry.size > archive.size)) throw new Error('A file is missing or damaged.');
+          if (permanent && (entry.size < 17 || entry.size > 104857600 || !/^[A-Za-z0-9_-]{43}$/.test(entry.permanent?.transactionId || '') ||
+            !/^[A-Za-z0-9_-]{43}$/.test(entry.permanent?.fileKey || '') || !/^[a-f0-9]{64}$/.test(entry.permanent?.payloadHash || '') ||
+            !/^[a-f0-9]{64}$/.test(entry.hash || '') || !Array.isArray(entry.iv) || entry.iv.length !== 12 ||
+            !entry.iv.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) {
+            throw new Error('An Arweave receipt is missing or damaged.');
+          }
+          if (!network) offset += entry.size;
           return { entry, start, end: offset };
         });
         if (offset !== archive.size) throw new Error('The archive size does not match the index.');
         heading.textContent = index.title;
-        story.textContent = index.story;
-        unlocked = { key, archive, entries };
+        story.textContent = network ? 'Files come directly from Arweave as you open them. Keep your internet connection active.' : index.story || '';
+        unlocked = { key, archive, entries, network, permanent };
         page = 0;
         renderPage();
         keyInput.value = '';

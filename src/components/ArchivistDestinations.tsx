@@ -43,8 +43,8 @@ function CollectionProjects({ userId, onOpenArchivist, showEmpty }: { userId: st
     <div className="rounded-2xl border border-[#DFB260]/25 bg-[#160C28] p-5 sm:p-7">
       <FolderHeart aria-hidden="true" className="mb-4 h-7 w-7 text-[#F5D77F]" />
       <h2 className="text-lg font-semibold text-[#FFF2A8]">Start your first collection</h2>
-      <p className="mt-2 text-sm text-[#D8CCE8]">Your albums appear here after you approve a project.</p>
-      <button type="button" onClick={onOpenArchivist} className="gold-filled-btn mt-5 min-h-11 px-4 text-sm">Open My Archivist</button>
+      <p className="mt-2 text-sm text-[#D8CCE8]">Your collections appear here after you save them from archive review.</p>
+      <button type="button" onClick={onOpenArchivist} className="gold-filled-btn mt-5 min-h-11 px-4 text-sm">Open My Permanent Archive</button>
     </div>
   );
   return (
@@ -120,7 +120,7 @@ export function ArchivistCollections({ userId, onOpenArchivist, onOpenMemories, 
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 id="collections-heading" className="font-cinzel text-3xl font-bold text-[#FFF2A8] sm:text-4xl">My Collections</h1>
-          <p className="mt-2 text-[#D8CCE8]">Open the family albums you’ve approved with your Archivist.</p>
+          <p className="mt-2 text-[#D8CCE8]">Open a saved collection to review its private copies or check its permanent archive.</p>
         </div>
         {userId && (
           <button type="button" onClick={onOpenMemories} className="gold-beveled-btn flex min-h-11 items-center gap-2 px-4 text-sm">

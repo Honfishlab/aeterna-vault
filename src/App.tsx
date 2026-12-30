@@ -3,6 +3,7 @@ import { ViewMode, MemoryItem, LegacyLetter, MemorialShrine, WalletState, Heir, 
 import { INITIAL_MEMORIES, INITIAL_LETTERS, INITIAL_MEMORIALS, INITIAL_HEIRS, INITIAL_TRIGGER_CONFIG } from './data/mockData';
 import { setVaultItem, getVaultItem, removeVaultItem, safeSetLocalStorage } from './lib/storage';
 import { clearArchiveMasterPassphrase } from './lib/archiveMasterSession';
+import { archiveIntakeRouteEvent } from './lib/intakeClient';
 import { collectionRouteEvent } from './lib/savedCollections';
 import { Navbar } from './components/Navbar';
 import { ArchivistUploadModal } from './components/ArchivistUploadModal';
@@ -285,6 +286,7 @@ export default function App() {
   function selectView(view: ViewMode) {
     const url = new URL(window.location.href);
     const selectedCollection = url.searchParams.has('intakeCollection');
+    const selectedIntake = url.searchParams.has('intake');
     url.searchParams.delete('archivistProject');
     url.searchParams.delete('intake');
     url.searchParams.delete('intakeCollection');
@@ -292,6 +294,7 @@ export default function App() {
     if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url);
     setCurrentView(view);
     if (view === 'collections' && selectedCollection) window.dispatchEvent(new Event(collectionRouteEvent));
+    if (view === 'archivist' && selectedIntake) window.dispatchEvent(new Event(archiveIntakeRouteEvent));
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -614,10 +617,7 @@ export default function App() {
           )}
 
         {currentView === 'pricing' && (
-          <PricingView
-            onSelectView={selectView}
-            onOpenUpload={() => setUploadModalOpen(true)}
-          />
+          <PricingView onSelectView={selectView} />
         )}
 
         {currentView === 'legacy' && (

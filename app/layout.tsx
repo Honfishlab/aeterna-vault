@@ -3,7 +3,7 @@ import '../src/index.css';
 
 export const metadata = {
   title: 'Aeterna Vault',
-  description: 'Preserve memories, stories, and family history in a private digital legacy vault.',
+  description: 'Review your files privately and preserve the ones you choose in an encrypted permanent archive on Arweave.',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -6,6 +6,7 @@ import {
 } from './collectionArchiveApproval';
 import { configuredQuoteFeeCap, planCollectionQuote, liveQuotePriceLookup, QuotePriceError, type QuoteFile } from './collectionQuote';
 import { classifyCollectionQuoteReceipt, loadCollectionQuoteReceiptIndex } from './collectionQuoteReceipts';
+import { permanentDelivery } from './permanentDelivery';
 import { query, withTransaction } from './db';
 import { r2Bucket, r2Configured, r2Modules } from './r2';
 import { rateLimit } from './security';
@@ -249,6 +250,8 @@ async function readInput(request: Request) {
 }
 
 export async function GET(request: Request) {
+  const delivery = await permanentDelivery(request);
+  if (delivery) return delivery;
   const path = route(request);
   if (!path) return notFound();
   try {
@@ -307,6 +310,8 @@ export async function PATCH(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const delivery = await permanentDelivery(request);
+  if (delivery) return delivery;
   const path = route(request);
   if (!path?.approval || !path.id) return notFound();
   if (!isVaultOrigin(request)) return securityJson({error:'Approve an archive only from your Aeterna vault.'},403);
