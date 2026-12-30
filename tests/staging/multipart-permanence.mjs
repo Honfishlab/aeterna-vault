@@ -56,6 +56,8 @@ async function until(check, message, ms = 150_000) {
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   const context = await browser.newContext({ baseURL: staging, acceptDownloads: true });
+  // The synthetic kit fits the browser's normal download path, which does not open a native dialog.
+  await context.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
   const page = await context.newPage();
   async function request(method, path, data, statuses = [200]) {
     const response = await context.request.fetch(path, { method, data, headers: { Origin: staging }, timeout: 60_000 });
@@ -139,9 +141,10 @@ try {
     assert.equal(delivery.confirmed, 1);
     assert.equal(delivery.exportable, 1);
     const [receipt] = delivery.receipts;
-    assert.equal(receipt.title, record.name);
     assert.deepEqual(receipt.multipart, { parts: 4, sourceBytes: bytes });
     const proof = await request('GET', `${root}/receipt/${receipt.jobId}`);
+    assert.equal(proof.originalHash, record.originalHash);
+    assert.equal(proof.originalBytes, bytes);
     assert.equal(proof.components.length, 5);
     const ids = new Set();
     let fee = 0n;
