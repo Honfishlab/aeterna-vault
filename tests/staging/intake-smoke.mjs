@@ -135,7 +135,8 @@ try {
   await send('GET',imageUrl,undefined,401,(await browser.newContext({baseURL:origin})).request);
   const reviewPage = await context.newPage();
   await reviewPage.goto('/?intake=#archivist',{waitUntil:'domcontentloaded'});
-  await reviewPage.getByRole('heading',{name:'Your first look'}).waitFor();
+  await reviewPage.getByRole('heading',{name:'Your albums'}).waitFor();
+  if (sorted.albums.length > 1) await reviewPage.getByRole('combobox',{name:'Album',exact:true}).selectOption(photo.album);
   await reviewPage.getByRole('img',{name:photo.title}).first().waitFor();
   assert.equal((await read('/api/arweave/archive/jobs')).jobs?.length,0);
   console.log('Background review includes a thumbnail, Takeout date and album, duplicate count and a live Gemini caption. Family Recovery viewer hash matches and the account has zero archive jobs.');
