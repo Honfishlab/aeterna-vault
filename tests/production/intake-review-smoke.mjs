@@ -218,17 +218,14 @@ try {
   assert.equal(reviewedPhotos.length, IMAGES.length);
   for (const item of reviewedPhotos) {
     assert.ok(item.thumbnail);
+    await page.getByRole('combobox', { name: 'Album', exact: true }).selectOption(item.album);
     await decodedThumbnail(page, item.title || item.path.split('/').at(-1) || item.path);
     const previewPath = projectPath + '/preview/' + item.id;
     await call(outsider, 'GET', previewPath, 404);
     await call(anonymous, 'GET', previewPath, 401);
   }
-  for (const album of ALBUMS) {
-    const checkbox = page.getByRole('checkbox', { name: album, exact: true });
-    await checkbox.waitFor();
-    assert.ok(await checkbox.isChecked());
-  }
-  await page.getByRole('button', { name: 'Save to My Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'Approve all albums', exact: true }).click();
+  await page.getByRole('button', { name: 'Save approved albums', exact: true }).click();
   const save = await until(async () => {
     const { project: current } = await json(owner, 'GET', projectPath);
     assert.notEqual(current.save?.state, 'failed', current.save?.error || 'The synthetic save failed.');

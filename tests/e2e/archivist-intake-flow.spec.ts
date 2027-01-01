@@ -35,6 +35,7 @@ const readyImport: IntakeProject = {
   expiresAt: null,
   useAi: true,
   counts: { done: 1 },
+  save: null,
 };
 
 const readyInventory: IntakeInventory = {
@@ -155,4 +156,92 @@ test('opens an existing thumbnail review from the mobile archivist', async ({ pa
   await expect(thumbnail).toBeVisible();
   await expect(thumbnail).toHaveJSProperty('naturalWidth', 8);
   await expect(page.getByText('Blue water and a tree-lined shore.')).toBeVisible();
+});
+
+test('reviews photo captions and saves only the approved whole albums', async ({ page }) => {
+  const items: IntakeInventory['items'] = [
+    readyInventory.items[0],
+    { ...readyInventory.items[0], id: 'boardwalk-photo', path: 'Summer/boardwalk.jpg', title: 'On the boardwalk', caption: 'A favorite summer walk.', aiCaption: false },
+    { ...readyInventory.items[0], id: 'snow-photo', path: 'Winter/snow.jpg', title: 'Under the snow', caption: null, aiCaption: false, album: 'Winter' },
+    { id: 'snow-copy', path: 'Winter/snow-copy.jpg', title: 'Duplicate snow photo', size: 100, state: 'duplicate', album: 'Winter', thumbnail: false },
+  ];
+  const albums: IntakeInventory['albums'] = [
+    { name: 'Summer', count: 2, bytes: 200, previewId: 'lake-photo' },
+    { name: 'Winter', count: 1, bytes: 100, previewId: 'snow-photo' },
+  ];
+  let project: IntakeProject = { ...readyImport, title: 'Seasonal photos', bytes: 400, files: 4, counts: { done: 3, duplicate: 1 }, save: null };
+  const savedRequests: unknown[] = [];
+  const permanenceRequests: string[] = [];
+
+  await page.route('**/api/archivist/intake', route => route.fulfill({ json: { enabled: true, projects: [project], limits } satisfies IntakeList }));
+  await page.route(url => url.pathname === '/api/archivist/intake/ready-import', route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') {
+      savedRequests.push(request.postDataJSON());
+      const save = { state: 'complete' as const, collectionId: 'saved-seasons', copied: 2, items: 2, bytes: 200, selectedAlbums: ['Summer'] };
+      project = { ...project, save };
+      return route.fulfill({ json: { project } });
+    }
+    expect(request.method()).toBe('GET');
+    const query = new URL(request.url()).searchParams;
+    const album = query.get('album');
+    const status = query.get('status');
+    const offset = Number(query.get('offset') || '0');
+    const limit = Number(query.get('limit') || '24');
+    const matches = items.filter(item => (!album || item.album === album) && (!status || item.state === status));
+    return route.fulfill({ json: { project, items: matches.slice(offset, offset + limit), total: matches.length, albums } satisfies IntakeInventory });
+  });
+  await page.route('**/api/archivist/intake/ready-import/preview/*', route => route.fulfill({ contentType: 'image/png', body: preview }));
+  await page.route(url => url.pathname.startsWith('/api/arweave/')
+    || /\/arweave-(?:quote|approval)$/.test(url.pathname)
+    || /(?:^|\.)arweave\.net$/.test(url.hostname), route => {
+    permanenceRequests.push(route.request().method() + ' ' + new URL(route.request().url()).pathname);
+    return route.abort();
+  });
+
+  await page.goto('/#archivist');
+  await page.getByRole('button', { name: 'Review your archive', exact: true }).click();
+
+  const albumPicker = page.getByRole('combobox', { name: 'Album', exact: true });
+  const approveAlbum = page.getByRole('button', { name: 'Approve album', exact: true });
+  const approvedAlbum = page.getByRole('button', { name: 'Album approved', exact: true });
+  const saveApproved = page.getByRole('button', { name: 'Save approved albums', exact: true });
+  const lake = page.getByRole('img', { name: 'By the lake' });
+  const boardwalk = page.getByRole('img', { name: 'On the boardwalk' });
+  const snow = page.getByRole('img', { name: 'Under the snow' });
+
+  await expect(albumPicker).toHaveValue('Summer');
+  await expect(lake).toHaveJSProperty('naturalWidth', 8);
+  await expect(boardwalk).toHaveJSProperty('naturalWidth', 8);
+  await expect(snow).toBeHidden();
+  await expect(page.getByText('Blue water and a tree-lined shore.')).toBeVisible();
+  await expect(page.getByText('A favorite summer walk.')).toBeVisible();
+  await expect(page.getByText('Suggested caption', { exact: true })).toHaveCount(1);
+
+  await expect(saveApproved).toBeDisabled();
+  await approveAlbum.click();
+  await expect(approvedAlbum).toBeVisible();
+  const resultPicker = page.getByRole('combobox', { name: 'Show', exact: true });
+  await resultPicker.selectOption('duplicate');
+  await expect(page.getByText('Duplicate snow photo', { exact: true })).toBeVisible();
+  await expect(approvedAlbum).toBeHidden();
+  await resultPicker.selectOption('done');
+  await expect(approvedAlbum).toBeVisible();
+  await albumPicker.selectOption('Winter');
+  await expect(snow).toHaveJSProperty('naturalWidth', 8);
+  await expect(lake).toBeHidden();
+  await expect(approveAlbum).toBeVisible();
+  await albumPicker.selectOption('Summer');
+  await expect(approvedAlbum).toBeVisible();
+
+  await page.getByRole('button', { name: 'Approve all albums', exact: true }).click();
+  await albumPicker.selectOption('Winter');
+  await approvedAlbum.click();
+  await expect(approveAlbum).toBeVisible();
+  expect(savedRequests).toHaveLength(0);
+
+  await saveApproved.click();
+  await expect.poll(() => savedRequests).toEqual([{ action: 'save', albums: ['Summer'] }]);
+  await expect(page.getByText('Collection saved', { exact: true })).toBeVisible();
+  expect(permanenceRequests).toEqual([]);
 });

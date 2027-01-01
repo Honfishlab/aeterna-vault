@@ -126,13 +126,12 @@ try {
   assert.equal(keptPreview?.date, DATE);
   assert.ok(keptPreview?.thumbnail);
 
-  const offered = page.getByRole('group', { name: 'Albums to keep' });
-  await offered.getByRole('checkbox', { name: KEEP, exact: true }).check();
-  await offered.getByRole('checkbox', { name: OMIT, exact: true }).uncheck();
+  await page.getByRole('combobox', { name: 'Album', exact: true }).selectOption(KEEP);
+  await page.getByRole('button', { name: 'Approve album', exact: true }).click();
   const approvalRequest = page.waitForResponse(response =>
     new URL(response.url()).pathname === project && response.request().method() === 'PATCH'
     && response.request().postDataJSON()?.action === 'save');
-  await page.getByRole('button', { name: 'Save to My Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'Save approved albums', exact: true }).click();
   const response = await approvalRequest;
   assert.ok(SUCCESS.includes(response.status()), 'The browser save request was rejected.');
   assert.deepEqual(response.request().postDataJSON().albums, [KEEP]);
