@@ -114,7 +114,7 @@ async function prepare(context,anonymous) {
   });
   await page.getByRole('button',{name:'Transfer selected files'}).click();
   await page.getByText(/Transfer complete/).waitFor({timeout:90_000});
-  await page.getByRole('button',{name:'Sort my files'}).click();
+  await page.getByRole('button',{name:'Prepare for review'}).click();
   await until(async () => (await json(context,'GET',projectPath)).project.state==='review',
     'The tiny staging import did not finish sorting.');
   const approvedAlbum = await json(context,'PATCH',projectPath,[200,202],{action:'save',albums:[ALBUM]});

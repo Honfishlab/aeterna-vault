@@ -61,7 +61,7 @@ async function stagePackage(page, project, bytes) {
   });
   await page.getByRole('button', { name: 'Transfer selected files' }).click();
   await page.getByText(/Transfer complete/).waitFor({ timeout: 90_000 });
-  await page.getByRole('button', { name: 'Sort my files' }).click();
+  await page.getByRole('button', { name: 'Prepare for review' }).click();
   return until(async () => {
     const state = await json(page.request, 'GET', project);
     return state.project.state === 'review' && state;

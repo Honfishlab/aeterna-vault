@@ -133,7 +133,7 @@ try {
   });
   await page.getByRole('button', { name: 'Transfer selected files' }).click();
   await page.getByText(/Transfer complete/).waitFor({ timeout: 90_000 });
-  await page.getByRole('button', { name: 'Sort my files' }).click();
+  await page.getByRole('button', { name: 'Prepare for review' }).click();
   const review = await until(async () => {
     const intake = await json(owner.request, 'GET', projectPath);
     return intake.project.state === 'review' && intake;

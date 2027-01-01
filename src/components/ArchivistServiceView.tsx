@@ -260,15 +260,10 @@ export function ArchivistServiceView(props: Props) {
   return <div className="mx-auto max-w-5xl space-y-6 pb-12">
     <section className="overflow-hidden rounded-3xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102547_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center px-6 py-14 sm:px-10 sm:py-16">
       <p className="flex items-center gap-2 text-sm font-semibold text-[#f5d78b]"><Sparkles size={17} aria-hidden="true" /> Aeterna AI Archivist</p>
-      <h1 className="mt-4 max-w-xl text-4xl font-semibold leading-tight text-[#fce9bf] sm:text-5xl">Turn your family photos into albums</h1>
-      <p className="mt-4 max-w-xl text-base leading-7 text-[#f0e2f4]">Tell the Archivist what you want to preserve. It will group your memories and prepare a collection for you to review.</p>
-      <button type="button" onClick={onSignIn} className={`${primary} mt-6`}>Start an archive project <ArrowRight size={17} aria-hidden="true" /></button>
+      <h1 className="mt-4 max-w-xl text-4xl font-semibold leading-tight text-[#fce9bf] sm:text-5xl">My Archivist</h1>
+      <p className="mt-4 max-w-xl text-base leading-7 text-[#f0e2f4]">Add your photos, videos, and documents. Your Archivist groups them into albums for you to review.</p>
+      <button type="button" onClick={onSignIn} className={`${primary} mt-6`}>Sign in to add files <ArrowRight size={17} aria-hidden="true" /></button>
     </section>
-    <ol className={`${panel} grid gap-5 p-5 sm:grid-cols-3 sm:p-7`} aria-label="How the Archivist works">
-      <li><Upload size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Bring your memories</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Add files from your device or bring in photos from Google.</p></li>
-      <li><Sparkles size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Review the suggestions</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Check album titles and add details your family knows best.</p></li>
-      <li><Images size={21} aria-hidden="true" className="mb-2 text-[#f3d797]" /><h2 className="text-base font-semibold text-[#fff0d7]">Enjoy your collection</h2><p className="mt-1 text-sm leading-6 text-[#e0cfea]">Browse your approved albums in My Collections.</p></li>
-    </ol>
   </div>;
 }
 
@@ -282,7 +277,14 @@ function ArchivistSignedIn(props: Props) {
   const [checked, setChecked] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    const checkLocation = () => setOpen(intentIsOpen());
+    const checkLocation = () => {
+      const nextOpen = intentIsOpen();
+      if (open && !nextOpen) {
+        setChecked(false);
+        setIntake(undefined);
+      }
+      setOpen(nextOpen);
+    };
     window.addEventListener('popstate', checkLocation);
     intakeRequest<IntakeList>(intakeRoute, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setIntake(result); })
@@ -291,21 +293,55 @@ function ArchivistSignedIn(props: Props) {
     return () => { controller.abort(); window.removeEventListener('popstate', checkLocation); };
   }, [open]);
 
-  function navigate(toIntake: boolean) {
+  function navigate(target?: string) {
     const url = new URL(window.location.href);
-    if (toIntake) url.searchParams.set('intake', '');
-    else url.searchParams.delete('intake');
+    if (target !== undefined) url.searchParams.set('intake', target);
+    else {
+      url.searchParams.delete('intake');
+      setChecked(false);
+      setIntake(undefined);
+    }
     window.history.pushState(window.history.state, '', url);
-    setOpen(toIntake);
+    setOpen(target !== undefined);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  if (open && intake?.enabled) return <ArchivistIntake options={intake} onBack={() => navigate(false)} />;
+  if (open && intake?.enabled) return <ArchivistIntake options={intake} onBack={() => navigate()} />;
   if (open && !checked) return <p className="mx-auto max-w-6xl text-[#eadcf1]" role="status">Loading private imports…</p>;
-  return <ArchivistWorkspace {...props} intakeUnavailable={open} onOpenIntake={intake?.enabled ? () => navigate(true) : undefined} />;
+  const activeUpload = intake?.projects.find(item => item.state === 'upload');
+  const activeImport = intake?.projects.some(item => item.state !== 'deleted');
+  const review = intake?.projects.find(item => item.state === 'review') ?? intake?.projects.find(item => item.state === 'queued' || item.state === 'processing');
+  const existingProject = new URLSearchParams(window.location.search).has('archivistProject');
+  const canAdd = intake?.enabled && (Boolean(activeUpload) || !activeImport);
+  const addStatus = !checked ? 'Checking upload availability…'
+    : !intake?.enabled ? 'Private uploads are temporarily unavailable.'
+    : activeUpload ? 'Continue adding to your current archive.'
+    : review ? 'Finish reviewing and clear the temporary import before adding a new one.'
+    : activeImport ? 'Your previous import is being removed.'
+    : 'Choose files, a folder, or a Google Takeout export.';
+  return <div className="mx-auto max-w-5xl space-y-5 pb-12">
+    <header className="rounded-3xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ec_50%,#17102542_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center px-6 py-9 sm:px-10 sm:py-12">
+      <h1 className="text-4xl font-semibold text-[#fce9bf] sm:text-5xl">My Archivist</h1>
+      <p className="mt-3 max-w-md text-base leading-7 text-[#f2e4f6]">Add your photos, videos, and documents. Your Archivist groups them into albums for you to review.</p>
+    </header>
+    <section className={`${panel} grid gap-5 px-6 py-5 sm:grid-cols-2 sm:gap-8 sm:px-8 sm:py-7`} aria-label="Archive actions">
+      <div>
+        <button type="button" className={`${primary} min-h-12 w-full px-5 text-base sm:w-auto`} disabled={!canAdd} onClick={() => navigate(activeUpload?.id ?? 'new')}><Upload size={19} aria-hidden="true" /> Add files</button>
+        <p className="mt-2 text-sm leading-6 text-[#decce9]">{addStatus}</p>
+      </div>
+      <div className="border-t border-[#d6ad70]/25 pt-5 sm:border-l sm:border-t-0 sm:pl-8 sm:pt-0">
+        <button type="button" className={`${secondary} min-h-12 w-full px-5 text-base sm:w-auto`} disabled={!intake?.enabled || !review} onClick={() => { if (review) navigate(review.id); }}><Images size={19} aria-hidden="true" /> Review your archive</button>
+        <p className="mt-2 text-sm leading-6 text-[#decce9]">{review ? (review.state === 'review' ? 'See your suggested albums.' : 'Check the progress of your archive.') : 'Available after the Archivist sorts your files.'}</p>
+      </div>
+    </section>
+    <details open={existingProject || undefined} className={`${panel} px-5 py-3.5`}>
+      <summary className="cursor-pointer text-sm font-semibold text-[#fae4ba]">Organize files already in my vault</summary>
+      <div className="mt-4"><ArchivistWorkspace {...props} /></div>
+    </details>
+  </div>;
 }
 
-function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion, onOpenIntake, intakeUnavailable }: Props & { onOpenIntake?: () => void; intakeUnavailable: boolean }) {
+function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sourcesVersion }: Props) {
   const [projects, setProjects] = useState<ArchivistProjectSummary[]>([]);
   const [sourceCount, setSourceCount] = useState(0);
   const [sourceAlbums, setSourceAlbums] = useState<SourceAlbum[]>([]);
@@ -415,15 +451,8 @@ function ArchivistWorkspace({ onAddFiles, onOpenCollections, onOpenImports, sour
     });
   }
 
-  return <div className="mx-auto max-w-6xl space-y-5 pb-12">
-    <header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_50%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:p-8">
-      <div><h1 className="text-3xl font-semibold text-[#fce9bf] sm:text-4xl">My Archivist</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Start a project, review suggested albums, and save a collection for your family.</p></div>
-      <div className="flex flex-wrap gap-2">
-        {onOpenIntake && <button type="button" className={primary} disabled={busy} onClick={onOpenIntake}><CloudUpload size={16} aria-hidden="true" /> Bring everything together</button>}
-        {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
-      </div>
-    </header>
-    {intakeUnavailable && <p className={`${panel} px-4 py-3 text-sm text-[#f3e1f5]`} role="status">Private imports are currently unavailable here.</p>}
+  return <div className="space-y-4">
+    {projects.length > 0 && <button type="button" className={secondary} disabled={busy} onClick={() => choose(null)}><Plus size={16} aria-hidden="true" /> New project</button>}
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d3819f] bg-[#43162c] px-4 py-3 text-sm text-[#ffebf2]">{error}<button type="button" className="underline underline-offset-4" onClick={() => { setError(''); setListVersion(version => version + 1); setDetailVersion(version => version + 1); }}>Refresh projects</button></div>}
     {notice && <p role="status" className="rounded-xl border border-[#e2bd7d]/30 bg-[#201631] px-4 py-3 text-sm text-[#f9e7c4]">{notice}</p>}
     <div className={`grid items-start gap-5 ${projects.length > 0 ? 'lg:grid-cols-[225px_minmax(0,1fr)]' : ''}`}>
