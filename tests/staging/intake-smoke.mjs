@@ -51,24 +51,12 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(24_000);
   await page.goto('/#archivist',{waitUntil:'domcontentloaded'});
-  await page.getByRole('button',{name:'Bring everything together'}).click();
-  await page.getByLabel('Project name').fill(title);
+  await page.getByRole('button',{name:'Add files',exact:true}).click();
+  await page.getByText('Archive options',{exact:true}).click();
+  await page.getByLabel('Archive name').fill(title);
   assert.equal(await page.getByRole('checkbox',{name:/Suggest photo captions/}).isChecked(),false);
   await page.getByRole('checkbox',{name:/Suggest photo captions/}).check();
-  const created = page.waitForResponse(response => new URL(response.url()).pathname === base && response.request().method() === 'POST');
-  await page.getByRole('button',{name:'Create private import'}).click();
-  const createResponse = await created;
-  assert.equal(createResponse.status(),201,'Creating the project from the staging browser must succeed');
-  const report = await waitFor(async () => (await read(base)).projects[0],'project creation');
-  projectId = report.id;
-  const project = base + '/' + projectId;
-  const fileApi = project + '/files';
-
-  const quota = {path:'staging-quota-check.zip',size:100_000_000_000,modified:1};
-  const reserved = await (await send('POST',fileApi,{files:[quota]})).json();
-  await send('POST',fileApi,{files:[{...quota,path:'one-byte-over.zip',size:1}]},413);
-  await send('POST',fileApi+'/'+reserved.files[0].id,{action:'discard'});
-  console.log('100 GB quota accepted and next byte rejected. Reservation removed without sending file bytes.');
+  assert.equal((await read(base)).projects.length,0,'Opening the picker and setting options must not create an import');
 
   const image = png();
   const path = 'Takeout/Google Photos/Summer/IMG_8261.png';
@@ -90,13 +78,24 @@ try {
     return route.continue();
   });
   await page.getByLabel('Choose Google Takeout ZIP files').setInputFiles(partOne);
+  const created = page.waitForResponse(response => new URL(response.url()).pathname === base && response.request().method() === 'POST');
   await page.getByRole('button',{name:'Transfer selected files'}).click();
+  const createResponse = await created;
+  assert.equal(createResponse.status(),201,'The first transfer should create the import');
+  projectId = (await createResponse.json()).project.id;
+  const project = base + '/' + projectId;
+  const fileApi = project + '/files';
   await page.getByText('1 file needs another try.').waitFor({timeout:120_000});
   assert.equal(transfers.filter(part => part === 1).length,1,'Part one was sent exactly once before the interruption');
   assert.ok(transfers.includes(2));
   const list = await read(project+'?status=upload');
   const pending = list.items.find(item => item.path.endsWith('001.zip'));
   assert.ok(pending);
+  const quota = {path:'staging-quota-check.zip',size:available.limits.bytes-list.project.bytes,modified:1};
+  const reserved = await (await send('POST',fileApi,{files:[quota]})).json();
+  await send('POST',fileApi,{files:[{...quota,path:'one-byte-over.zip',size:1}]},413);
+  await send('POST',fileApi+'/'+reserved.files[0].id,{action:'discard'});
+  console.log('100 GB quota accepted and next byte rejected. Reservation removed without sending file bytes.');
   const checkpoint = await (await send('POST',fileApi+'/'+pending.id,{action:'resume'})).json();
   assert.deepEqual(checkpoint.parts,[{number:1,size:32*1024*1024}]);
   await send('PATCH',project,{action:'sort'},409);
@@ -109,7 +108,7 @@ try {
   await page.getByLabel('Choose Google Takeout ZIP files').setInputFiles(partTwo);
   await page.getByRole('button',{name:'Transfer selected files'}).click();
   await page.getByText(/Transfer complete/).waitFor({timeout:75_000});
-  await page.getByRole('button',{name:'Sort my files'}).click();
+  await page.getByRole('button',{name:'Prepare for review'}).click();
   await page.close();
   console.log('Browser uploaded both ZIPs and resumed the interrupted ZIP after a reload. Closed the page during sorting.');
 

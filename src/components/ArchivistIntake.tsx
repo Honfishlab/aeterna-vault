@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CloudUpload, FileText, FolderOpen, Image, Loader2, LockKeyhole, Trash2 } from 'lucide-react';
 import { formatIntakeBytes, fromDrop, fromFilePicker, intakeFileKey, type IntakeDeviceFile } from '../lib/intakeDeviceFiles';
 import { IntakeRequestError, intakeProjectRoute, intakeRequest, intakeRoute, intakeWrite, uploadIntakeFiles, type IntakeAlbum, type IntakeInventory, type IntakeItem, type IntakeItemState, type IntakeList, type IntakeProject, type IntakeSave } from '../lib/intakeClient';
@@ -21,32 +21,21 @@ const saving = (save?: IntakeSave | null) => save?.state === 'queued' || save?.s
 const findError = (error: unknown) => error instanceof Error ? error.message : 'This step could not be completed. Try again.';
 type SaveChange = { action: 'save'; albums: string[] } | { action: 'retry-save' | 'cancel-save' };
 
-function ProjectForm({ submit, limits, busy }: { submit: (title: string, useAi: boolean) => void; limits: IntakeList['limits']; busy: boolean }) {
-  const [useAi, setUseAi] = useState(false);
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const title = String(new FormData(event.currentTarget).get('title') || '').trim();
-    if (title) submit(title, useAi);
-  }
-  return <section className={panel}>
-    <h2 className={heading}>Name your import</h2>
-    <p className={lighter + ' mt-2'}>Add up to {formatIntakeBytes(limits.bytes)} and {formatCount(limits.files)} files from several places. Your originals stay where they are.</p>
-    <form className="mt-4 space-y-5" onSubmit={create}>
-      <label className="grid max-w-lg gap-2 text-sm font-semibold text-[#fff0d7]">Project name<input className={field} name="title" maxLength={100} required placeholder="Our family photos and records" disabled={busy} /></label>
-      <label className="flex max-w-xl items-start gap-3 text-sm text-[#fff0d7]">
-        <input className="mt-1 size-4 shrink-0 accent-[#f1d188]" type="checkbox" checked={useAi} onChange={event => setUseAi(event.target.checked)} disabled={busy} />
-        <span>Suggest photo captions with Gemini<span className="mt-1 block text-[#e1d2eb]">Optional. Aeterna shares selected small photo previews with Google for suggestions.</span></span>
-      </label>
-      <button type="submit" className={primary} disabled={busy}>Create private import <ArrowRight size={16} aria-hidden="true" /></button>
-    </form>
-  </section>;
-}
-
-function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { project: IntakeProject; busy: boolean; refresh: () => void; sort: () => void; onSending: (sending: boolean) => void }) {
+function IntakeUploadPanel({ project, limits, busy, create, refresh, sort, onSending }: {
+  project?: IntakeProject;
+  limits: IntakeList['limits'];
+  busy: boolean;
+  create: (title: string, useAi: boolean, signal: AbortSignal) => Promise<IntakeProject>;
+  refresh: () => void;
+  sort: () => void;
+  onSending: (sending: boolean) => void;
+}) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const transfer = useRef<AbortController | null>(null);
+  const [title, setTitle] = useState('');
+  const [useAi, setUseAi] = useState(false);
   const [listening, setListening] = useState(false);
   const [over, setOver] = useState(false);
   const [selected, setSelected] = useState<IntakeDeviceFile[]>([]);
@@ -55,7 +44,7 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
   const [failures, setFailures] = useState<{ input: IntakeDeviceFile; reason: string }[]>([]);
   const [notice, setNotice] = useState('');
   const selectedBytes = selected.reduce((total, { file }) => total + file.size, 0);
-  const pending = Number(project.counts.upload || 0);
+  const pending = project?.counts.upload || 0;
   const locked = busy || listening || Boolean(progress);
 
   useEffect(() => {
@@ -92,12 +81,13 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
     setProgress({ bytes: 0, files: 0 });
     onSending(true);
     try {
-      const failed = await uploadIntakeFiles(project.id, selected, control.signal, (bytes, files) => {
+      const destination = project ?? await create(title.trim() || 'My archive', useAi, control.signal);
+      const failed = await uploadIntakeFiles(destination.id, selected, control.signal, (bytes, files) => {
         if (!control.signal.aborted) setProgress({ bytes, files });
       });
       setFailures(failed);
       setSelected(failed.map(entry => entry.input));
-      if (!failed.length) setNotice('Transfer complete. Add more files or ask the Archivist to sort this import.');
+      if (!failed.length) setNotice('Transfer complete. Add more files or prepare your archive for review.');
     } catch (reason) {
       setFailure(control.signal.aborted ? 'Upload paused. Choose Resume transfer to continue.' : findError(reason));
     } finally {
@@ -109,29 +99,42 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
   }
 
   return <section className={panel} aria-labelledby="intake-upload-title">
-    <h2 id="intake-upload-title" className={heading}>Where are your memories?</h2>
-    <p className={lighter + ' mt-2'}>Add folders, loose files, or all the ZIP parts from an export. You can make several transfers into this project.</p>
-    <div onDragOver={event => { event.preventDefault(); if (!locked) setOver(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false); }} onDrop={event => void drop(event)} className={'mt-5 rounded-xl border border-dashed p-5 ' + (over ? 'border-[#f5d68f] bg-[#342543]' : 'border-[#dfb260]/55 bg-[#120b21]')}>
-      <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#fff0d7]"><CloudUpload size={20} aria-hidden="true" /> Drop files and folders here</p>
-      <div className="flex flex-wrap gap-2">
-        <button className={secondary} type="button" disabled={locked} onClick={() => fileInput.current?.click()}>Choose files</button>
+    <div onDragOver={event => { event.preventDefault(); if (!locked) setOver(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false); }} onDrop={event => void drop(event)} className={'rounded-xl border border-dashed px-4 py-7 text-center sm:px-6 sm:py-9 ' + (over ? 'border-[#f5d68f] bg-[#342543]' : 'border-[#dfb260]/55 bg-[#120b21]')}>
+      <CloudUpload size={30} aria-hidden="true" className="mx-auto mb-3 text-[#f1d188]" />
+      <h2 id="intake-upload-title" className={heading}>Drop files and folders here</h2>
+      <p className={lighter + ' mt-2'}>Photos, videos, documents, and Google Takeout ZIPs</p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        <button className={selected.length || project?.counts.ready ? secondary : primary} type="button" disabled={locked} onClick={() => fileInput.current?.click()}>Choose files</button>
         <button className={secondary} type="button" disabled={locked} onClick={() => folderInput.current?.click()}><FolderOpen size={17} aria-hidden="true" /> Choose a folder</button>
-        <button className={secondary} type="button" disabled={locked} onClick={() => zipInput.current?.click()}>Choose export ZIPs</button>
       </div>
       {([['Choose intake files', fileInput], ['Choose intake folder', folderInput], ['Choose Google Takeout ZIP files', zipInput]] as const).map(([label, ref]) =>
         <input key={label} aria-label={label} hidden type="file" multiple ref={ref} accept={ref === zipInput ? '.zip,application/zip' : undefined} onChange={event => {
           if (event.currentTarget.files) add(fromFilePicker(event.currentTarget.files));
           event.currentTarget.value = '';
         }} />)}
-      <details className={lighter + ' mt-4'}>
-        <summary className="cursor-pointer font-semibold text-[#f4d592]">How to bring in Google Photos</summary>
-        <p className="mt-2">In Google Takeout, select Google Photos and request a one-time ZIP export. Download the export, then add all the ZIP parts here together. Leave them zipped so the Archivist can read the dates, descriptions and album information.</p>
-        <a href="https://takeout.google.com/" target="_blank" rel="noreferrer" className="mt-2 inline-block text-[#f4d592] underline underline-offset-4">Open Google Takeout</a>
+      <details className={lighter + ' mx-auto mt-4 max-w-lg'}>
+        <summary className="cursor-pointer font-semibold text-[#f4d592]">Import from Google Photos</summary>
+        <p className="mt-2">Download your Google Photos export and add all its ZIP parts together. Leave them zipped so the Archivist can read dates and album details.</p>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+          <button className={secondary} type="button" disabled={locked} onClick={() => zipInput.current?.click()}>Choose Takeout ZIPs</button>
+          <a href="https://takeout.google.com/" target="_blank" rel="noreferrer" className="inline-block text-[#f4d592] underline underline-offset-4">Open Google Takeout</a>
+        </div>
       </details>
     </div>
+    {!project && <details className={lighter + ' mt-4'}>
+      <summary className="cursor-pointer font-semibold text-[#f4d592]">Archive options</summary>
+      <div className="mt-3 grid max-w-lg gap-4">
+        <label className="grid gap-2 font-semibold text-[#fff0d7]">Archive name<input className={field} value={title} onChange={event => setTitle(event.target.value)} maxLength={100} placeholder="My archive" disabled={locked} /></label>
+        <label className="flex items-start gap-3 text-[#fff0d7]">
+          <input className="mt-1 size-4 shrink-0 accent-[#f1d188]" type="checkbox" checked={useAi} onChange={event => setUseAi(event.target.checked)} disabled={locked} />
+          <span>Suggest photo captions with Gemini<span className="mt-1 block text-[#e1d2eb]">Optional. Aeterna shares selected small photo previews with Google.</span></span>
+        </label>
+      </div>
+    </details>}
+    <p className={lighter + ' mt-3'}>Up to {formatIntakeBytes(limits.bytes)} and {formatCount(limits.files)} files per archive.</p>
     {listening && <p className={lighter + ' mt-3'} role="status">Reading the selected folder…</p>}
     {pending > 0 && <p className={lighter + ' mt-4'}>{formatCount(pending)} {pending === 1 ? 'file needs' : 'files need'} to finish transferring. If you reopened this project, select the same files or folder to resume from the saved parts.</p>}
-    {pending > 0 && !progress && <UnfinishedTransfers project={project} busy={locked} refresh={refresh} />}
+    {project && pending > 0 && !progress && <UnfinishedTransfers project={project} busy={locked} refresh={refresh} />}
     {progress && <div className="mt-4 space-y-2">
       <label htmlFor="intake-transfer" className={lighter}>Transferring {formatCount(progress.files)} of {formatCount(selected.length)} files</label>
       <progress id="intake-transfer" className="block h-3 w-full accent-[#f1d188]" value={Math.min(progress.bytes, selectedBytes)} max={selectedBytes || 1} />
@@ -143,7 +146,7 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
       <ul className="list-disc space-y-1 pl-5">{failures.slice(0, 6).map(({ input, reason }) => <li className="break-words" key={intakeFileKey(input)}>{input.path} · {reason}</li>)}</ul>
     </div>}
     {notice && <p className={lighter + ' mt-4'} role="status">{notice}</p>}
-    <div className="mt-5 flex flex-wrap items-center gap-2.5">
+    {(selected.length > 0 || !!project?.counts.ready) && <div className="mt-5 flex flex-wrap items-center gap-2.5">
       {selected.length > 0 && <span className={lighter}>{formatCount(selected.length)} selected · {formatIntakeBytes(selectedBytes)}</span>}
       {progress
         ? <button className={secondary} type="button" onClick={() => transfer.current?.abort()}>Pause transfer</button>
@@ -151,8 +154,8 @@ function IntakeUploadPanel({ project, busy, refresh, sort, onSending }: { projec
           ? <><button className={primary} disabled={locked} type="button" onClick={() => void upload()}>{pending > 0 ? 'Resume transfer' : 'Transfer selected files'}</button>
             <button className={secondary} disabled={locked} type="button" onClick={() => { setSelected([]); setFailures([]); setFailure(''); }}>Clear selection</button></>
           : null}
-      <button className={selected.length ? secondary : primary} type="button" disabled={locked || selected.length > 0 || pending > 0 || !project.counts.ready} onClick={sort}>Sort my files <ArrowRight size={16} aria-hidden="true" /></button>
-    </div>
+      {project && !!project.counts.ready && <button className={selected.length ? secondary : primary} type="button" disabled={locked || selected.length > 0 || pending > 0} onClick={sort}>Prepare for review <ArrowRight size={16} aria-hidden="true" /></button>}
+    </div>}
   </section>;
 }
 
@@ -395,17 +398,22 @@ function ProjectSummary({ project, busy, action }: { project: IntakeProject; bus
 }
 
 function selectedFromLocation() {
-  return new URLSearchParams(window.location.search).get('intake') || '';
+  return new URLSearchParams(window.location.search).get('intake');
 }
 
 export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBack: () => void }) {
   const [list, setList] = useState(options.projects);
-  const [selected, setSelected] = useState(() => selectedFromLocation() || options.projects.find(project => project.state !== 'deleted')?.id || '');
+  const [selected, setSelected] = useState(() => {
+    const requested = selectedFromLocation();
+    if (requested && requested !== 'new') return requested;
+    return options.projects.find(project => project.state !== 'deleted')?.id || '';
+  });
   const [inventory, setInventory] = useState<IntakeInventory>();
   const [album, setAlbum] = useState('');
   const [status, setStatus] = useState('done');
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
+  const [uploadVersion, setUploadVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(Boolean(selected));
@@ -414,6 +422,8 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
   const [notice, setNotice] = useState('');
   const project = inventory?.project.id === selected ? inventory.project : list.find(item => item.id === selected);
   const state = project?.state;
+  const adding = !selected || state === 'upload';
+  const liveImports = list.filter(item => item.state !== 'deleted');
 
   useEffect(() => {
     if (!selected) return;
@@ -457,7 +467,7 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
     setSaveError('');
     setLoading(Boolean(id));
     const url = new URL(window.location.href);
-    url.searchParams.set('intake', id);
+    url.searchParams.set('intake', id || 'new');
     window.history.replaceState(window.history.state, '', url);
   }
 
@@ -469,12 +479,18 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
     window.history.replaceState(window.history.state, '', url);
   }, [selected]);
 
-  async function create(title: string, useAi: boolean) {
-    await act(async () => {
-      const { project } = await intakeWrite<{ project: IntakeProject }>(intakeRoute, 'POST', { title, useAi });
-      setList(previous => [project, ...previous.filter(item => item.id !== project.id)]);
-      choose(project.id);
-    });
+  function switchImport(id: string) {
+    if (id === selected) return;
+    setUploadVersion(current => current + 1);
+    choose(id);
+  }
+
+  async function create(title: string, useAi: boolean, signal: AbortSignal) {
+    const { project } = await intakeWrite<{ project: IntakeProject }>(intakeRoute, 'POST', { title, useAi }, signal);
+    signal.throwIfAborted();
+    setList(previous => [project, ...previous.filter(item => item.id !== project.id)]);
+    choose(project.id);
+    return project;
   }
 
   async function act(operation: () => Promise<void>, report = setError) {
@@ -516,29 +532,20 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
     }, setSaveError);
   }
 
-  return <div className="mx-auto max-w-6xl space-y-5 pb-12">
-    <header className="rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_46%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:p-8">
-      <button type="button" className={secondary} onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> My Archivist</button>
-      <h1 className="mt-5 break-words text-3xl font-semibold text-[#fce9bf] sm:text-4xl">{project ? project.title : 'Bring everything together'}</h1>
-      <p className="mt-2 max-w-xl text-sm leading-6 text-[#f2e4f6]">Give the Archivist folders and exports from several places. Review the results in one private project.</p>
+  return <div className={`mx-auto ${adding ? 'max-w-4xl' : 'max-w-6xl'} space-y-5 pb-12`}>
+    <header className="rounded-2xl border border-[#dbbd87]/35 bg-[#171025] bg-[linear-gradient(90deg,#171025_0%,#171025ed_46%,#17102555_100%),url('/aeterna-vault-hero-export.jpg')] bg-cover bg-center p-5 sm:px-8 sm:py-6">
+      <button type="button" disabled={sending} className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-[#fae4ba] hover:underline disabled:opacity-55" onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> My Archivist</button>
+      <h1 className="mt-2 break-words text-3xl font-semibold text-[#fce9bf] sm:text-4xl">{adding ? 'Add files' : 'Review your archive'}</h1>
+      {project && <p className="mt-2 max-w-xl break-words text-sm leading-6 text-[#f2e4f6]">{project.title}</p>}
     </header>
-    {list.filter(item => item.state !== 'deleted').length > 1 && <nav className="flex flex-wrap items-end gap-3" aria-label="Private import projects">
-      <label className="grid min-w-0 max-w-full gap-1 text-sm text-[#fff0d7]">Your imports
-        <select className={field} value={selected} disabled={busy || sending} onChange={event => choose(event.target.value)}>
-          <option value="">Choose an import</option>
-          {list.filter(item => item.state !== 'deleted' || item.id === selected).map(item => <option key={item.id} value={item.id}>{item.title} · {projectLabels[item.state]}</option>)}
-        </select>
-      </label>
-    </nav>}
     {error && <div className={panel + ' flex flex-wrap justify-between gap-3 text-sm text-[#ffccd9]'} role="alert">
       <p className="break-words">{error}</p><button type="button" className={secondary} onClick={() => { setError(''); setVersion(value => value + 1); }}>Refresh</button>
     </div>}
     {notice && <p className={lighter} role="status">{notice}</p>}
-    {!selected && <ProjectForm limits={options.limits} submit={(...input) => void create(...input)} busy={busy} />}
+    {adding && <div key={uploadVersion}><IntakeUploadPanel project={project} limits={options.limits} busy={busy} create={create} refresh={() => setVersion(value => value + 1)} sort={() => void change('sort')} onSending={setSending} /></div>}
     {selected && !project && loading && <p role="status" className={lighter}>Loading the project…</p>}
-    {project && <div key={project.id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+    {!adding && project && <div key={project.id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
       <div className="min-w-0">
-        {project.state === 'upload' && <IntakeUploadPanel project={project} busy={busy} refresh={() => setVersion(value => value + 1)} sort={() => void change('sort')} onSending={setSending} />}
         {running(project) && <section className={panel}>
           <h2 className={heading}><Loader2 size={21} aria-hidden="true" className="mr-2 inline animate-spin align-[-3px]" />{projectLabels[project.state]}</h2>
           <p className={lighter + ' mt-3'} role="status">{project.state === 'deleting' ? 'Your temporary copies are being removed.' : 'You can leave this page while the Archivist prepares your review.'}</p>
@@ -548,5 +555,14 @@ export function ArchivistIntake({ options, onBack }: { options: IntakeList; onBa
       </div>
       <ProjectSummary project={project} busy={busy || sending || saving(project.save)} action={action => void change(action)} />
     </div>}
+    {(liveImports.length > 1 || (adding && project)) && <details className="rounded-xl border border-[#d6ad70]/25 bg-[#1b122b]/95 px-4 py-3 text-sm text-[#fff0d7]">
+      <summary className="cursor-pointer font-semibold text-[#f4d592]">Manage imports</summary>
+      {liveImports.length > 1 && <label className="mt-3 grid min-w-0 max-w-full gap-1">Your imports
+        <select className={field} value={selected} disabled={busy || sending} onChange={event => switchImport(event.target.value)}>
+          {liveImports.map(item => <option key={item.id} value={item.id}>{item.title} · {projectLabels[item.state]}</option>)}
+        </select>
+      </label>}
+      {adding && project && <div className="mt-4"><ProjectSummary project={project} busy={busy || sending} action={action => void change(action)} /></div>}
+    </details>}
   </div>;
 }
